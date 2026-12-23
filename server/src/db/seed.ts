@@ -56,12 +56,19 @@ export async function ensureSeedData(): Promise<void> {
         },
       });
       console.log(`[seed] Created admin user: ${env.adminEmail}`);
-    } else if (existingAdmin.role !== 'admin') {
-      await prisma.user.update({
-        where: { id: existingAdmin.id },
-        data: { role: 'admin' },
-      });
-      console.log(`[seed] Ensured admin role for: ${env.adminEmail}`);
+    } else {
+      const passwordMatches = await bcrypt.compare(env.adminPassword, existingAdmin.passwordHash);
+      if (existingAdmin.role !== 'admin' || !passwordMatches) {
+        const updateData: { role: string; passwordHash?: string } = { role: 'admin' };
+        if (!passwordMatches) {
+          updateData.passwordHash = await bcrypt.hash(env.adminPassword, 10);
+        }
+        await prisma.user.update({
+          where: { id: existingAdmin.id },
+          data: updateData,
+        });
+        console.log(`[seed] Synced admin role/password from env for: ${env.adminEmail}`);
+      }
     }
   }
 

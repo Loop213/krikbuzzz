@@ -175,14 +175,94 @@ function MatchCentre() {
       });
 
       setScoreboard((prev) => {
-        if (!prev) return prev;
-        const oversLimit = prev.oversLimit || 20;
+        const oversLimit = prev?.oversLimit || 20;
         const nextOver =
           ball.inningsEnded || ball.matchEnded
             ? null
             : ball.over + 1 <= oversLimit
               ? ball.over + 1
               : null;
+
+        if (!prev) {
+          const bootstrapped: ScoreboardView = {
+            matchId: ball.matchId,
+            title: `${ball.battingTeam} vs ${ball.bowlingTeam}`,
+            teamA: ball.battingTeam,
+            teamB: ball.bowlingTeam,
+            teamAShort: ball.battingTeam.slice(0, 3).toUpperCase(),
+            teamBShort: ball.bowlingTeam.slice(0, 3).toUpperCase(),
+            oversLimit,
+            status: 'live',
+            matchCycle: ball.matchCycle,
+            innings: ball.innings,
+            lastSeq: ball.seq,
+            battingTeam: ball.battingTeam,
+            bowlingTeam: ball.bowlingTeam,
+            totalRuns: ball.totalRuns,
+            totalWickets: ball.totalWickets,
+            legalBalls: 0,
+            oversCompleted: ball.oversCompleted,
+            runRate: ball.runRate,
+            target: ball.target,
+            requiredRunRate: ball.requiredRunRate,
+            runsNeeded: ball.target !== null ? Math.max(0, ball.target - ball.totalRuns) : null,
+            ballsRemaining: null,
+            currentOver: ball.over,
+            nextPredictionOver: nextOver,
+            predictionOverOpen: nextOver !== null,
+            striker: {
+              name: ball.batsman,
+              runs: 0,
+              balls: 0,
+              fours: 0,
+              sixes: 0,
+              strikeRate: 0,
+              isOut: false,
+              dismissal: null,
+              isOnStrike: true,
+              battingOrder: 1,
+            },
+            nonStriker: {
+              name: ball.nonStriker,
+              runs: 0,
+              balls: 0,
+              fours: 0,
+              sixes: 0,
+              strikeRate: 0,
+              isOut: false,
+              dismissal: null,
+              isOnStrike: false,
+              battingOrder: 2,
+            },
+            currentBowler: {
+              name: ball.bowler,
+              legalBalls: 0,
+              overs: '0.0',
+              runsConceded: 0,
+              wickets: 0,
+              wides: 0,
+              noBalls: 0,
+              economy: 0,
+              isCurrent: true,
+            },
+            batsmen: [],
+            bowlers: [],
+            extras: { total: 0, wides: 0, noBalls: 0 },
+            partnership: { runs: 0, balls: 0 },
+            innings1: null,
+            matchEnded: ball.matchEnded,
+            winner: ball.winner,
+            statusText:
+              ball.matchEnded && ball.winner
+                ? ball.winner === 'Tie'
+                  ? 'Match tied!'
+                  : `${ball.winner} won!`
+                : `Innings ${ball.innings} · ${ball.battingTeam} batting`,
+          };
+          persistOfflineScoreboard(bootstrapped);
+          return bootstrapped;
+        }
+
         const updated: ScoreboardView = {
           ...prev,
           matchCycle: ball.matchCycle,

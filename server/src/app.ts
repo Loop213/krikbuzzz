@@ -19,13 +19,29 @@ const __dirname = path.dirname(__filename);
 export function createApp() {
   const app = express();
 
-  const corsOrigins = env.corsOrigin === '*'
-    ? true
-    : env.corsOrigin.split(',').map((s) => s.trim()).filter(Boolean);
+  const rawCors = env.corsOrigin.trim().replace(/^["']|["']$/g, '');
+  const corsOrigins =
+    rawCors === '' || rawCors === '*'
+      ? true
+      : rawCors
+          .split(',')
+          .map((s) => s.trim().replace(/^["']|["']$/g, '').replace(/\/+$/, ''))
+          .filter(Boolean);
 
   app.use(
     cors({
-      origin: corsOrigins,
+      origin: (requestOrigin, callback) => {
+        if (corsOrigins === true || !requestOrigin) {
+          callback(null, true);
+          return;
+        }
+        const normalized = requestOrigin.replace(/\/+$/, '');
+        if (corsOrigins.includes(normalized)) {
+          callback(null, true);
+        } else {
+          callback(null, false);
+        }
+      },
       credentials: true,
     })
   );

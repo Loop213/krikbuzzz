@@ -45,11 +45,14 @@ function MatchCentre() {
   const [summaries, setSummaries] = useState<InningsSummary[]>([]);
   const [lastResult, setLastResult] = useState<PredictionResultEvent | null>(null);
   const [loading, setLoading] = useState(true);
+  const [wsReady, setWsReady] = useState(false);
+  const [initialWsSince, setInitialWsSince] = useState(0);
   const [error, setError] = useState('');
   const [announcement, setAnnouncement] = useState('');
 
   const scoreboardRefreshTimerRef = useRef<number | null>(null);
   const resultClearTimerRef = useRef<number | null>(null);
+  const latestSeqRef = useRef<number>(0);
 
   const persistOfflineScoreboard = useCallback((sb: ScoreboardView) => {
     try {
@@ -90,22 +93,33 @@ function MatchCentre() {
       setSummaries(matchData.summaries || []);
       setLeaderboard(lbData);
 
-      // Hydrate recent deliveries immediately on first paint (deduped seamlessly with WS stream)
-      const recentSince = Math.max(0, (matchData.scoreboard.lastSeq || 0) - 40);
-      api
-        .getBalls(MATCH_ID, recentSince)
-        .then((res) => {
-          setBalls((prev) => {
-            const bySeq = new Map<number, BallMessage>();
-            for (const b of prev) bySeq.set(b.seq, b);
-            for (const b of res.balls) bySeq.set(b.seq, b);
-            const merged = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
-            return merged.length > 150 ? merged.slice(merged.length - 150) : merged;
-          });
-        })
-        .catch(() => {});
+      // Hydrate recent deliveries immediately on first paint so WS starts near the live edge
+      // instead of replaying thousands of old balls on every fresh page load
+      const latestSeq = matchData.scoreboard.lastSeq || 0;
+      const recentSince = Math.max(0, latestSeq - 40);
+      try {
+        const res = await api.getBalls(MATCH_ID, recentSince);
+        const sorted = [...res.balls].sort((a, b) => a.seq - b.seq);
+        setBalls((prev) => {
+          const bySeq = new Map<number, BallMessage>();
+          for (const b of prev) bySeq.set(b.seq, b);
+          for (const b of sorted) bySeq.set(b.seq, b);
+          const merged = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+          return merged.length > 150 ? merged.slice(merged.length - 150) : merged;
+        });
+        const hydratedMax = sorted.length > 0 ? sorted[sorted.length - 1].seq : latestSeq;
+        // Replay a tiny 1-ball overlap margin so dedupe handles any race cleanly
+        const startSince = Math.max(0, hydratedMax - 1);
+        latestSeqRef.current = Math.max(latestSeqRef.current, hydratedMax);
+        setInitialWsSince(startSince);
+      } catch {
+        setInitialWsSince(recentSince);
+      } finally {
+        setWsReady(true);
+      }
     } catch {
       setError('Unable to reach match server. Showing last cached scorecard if available.');
+      setWsReady(true);
     } finally {
       setLoading(false);
     }
@@ -148,6 +162,9 @@ function MatchCentre() {
 
   const handleBall = useCallback(
     (ball: BallMessage) => {
+      if (ball.seq > latestSeqRef.current) {
+        latestSeqRef.current = ball.seq;
+      }
       setBalls((prev) => {
         if (prev.some((b) => b.seq === ball.seq)) return prev;
         const next = [...prev, ball];
@@ -247,8 +264,10 @@ function MatchCentre() {
     });
   }, []);
 
-  const { status, lastSeq, reconnectNow } = useMatchSocket({
+  const { status, lastSeq, markSeqSeen, reconnectNow } = useMatchSocket({
     matchId: MATCH_ID,
+    ready: wsReady,
+    initialSince: initialWsSince,
     onBall: handleBall,
     onCommentaryUpdate: handleCommentaryUpdate,
     onChat: handleChat,
@@ -257,6 +276,43 @@ function MatchCentre() {
     onPredictionResult: handlePredictionResult,
     onInningsSummary: handleInningsSummary,
   });
+
+  // Safety fallback polling: if WebSocket is NOT live (e.g. corporate proxy or Vercel without VITE_WS_URL),
+  // keep balls, scoreboard, chat & leaderboard updating automatically every 2.5s until WS connects!
+  useEffect(() => {
+    if (!wsReady || status === 'live') return;
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const [ballsRes, sb, lb] = await Promise.all([
+          api.getBalls(MATCH_ID, latestSeqRef.current),
+          api.getScoreboard(MATCH_ID),
+          api.getLeaderboard(MATCH_ID),
+        ]);
+        if (cancelled) return;
+        for (const ball of ballsRes.balls) {
+          markSeqSeen(ball.seq);
+          handleBall(ball);
+        }
+        setScoreboard(sb);
+        persistOfflineScoreboard(sb);
+        setLeaderboard(lb);
+        setError('');
+      } catch {
+        // transient network error; retry on next tick
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [wsReady, status, markSeqSeen, handleBall, persistOfflineScoreboard]);
 
   // Deliveries for the current active over strip
   const recentOverBalls = useMemo(() => {

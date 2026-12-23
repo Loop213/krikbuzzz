@@ -10,6 +10,9 @@ import type {
 
 interface UseMatchSocketOptions {
   matchId: string;
+  /** Initial seq to start WS replay from (waits until ready=true so we don't replay 3000+ old balls on fresh load) */
+  ready: boolean;
+  initialSince: number;
   onBall: (ball: BallMessage) => void;
   onCommentaryUpdate: (seq: number, commentary: string) => void;
   onChat: (msg: ChatMessage) => void;
@@ -30,10 +33,17 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
   const reconnectTimerRef = useRef<number | null>(null);
   const pingTimerRef = useRef<number | null>(null);
   const unmountedRef = useRef(false);
+  const initializedRef = useRef(false);
   const optsRef = useRef(opts);
   optsRef.current = opts;
 
-  const seedInitialSeq = useCallback((seq: number) => {
+  const markSeqSeen = useCallback((seq: number) => {
+    if (!Number.isFinite(seq) || seq <= 0) return;
+    seenSeqsRef.current.add(seq);
+    if (seenSeqsRef.current.size > 4000) {
+      const oldest = Math.min(...seenSeqsRef.current);
+      seenSeqsRef.current.delete(oldest);
+    }
     if (seq > lastSeqRef.current) {
       lastSeqRef.current = seq;
       setLastSeq(seq);
@@ -58,6 +68,7 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       wsOrigin = `${protocol}//${window.location.host}`;
     }
+
     const since = lastSeqRef.current;
     const url = `${wsOrigin}/ws?matchId=${encodeURIComponent(optsRef.current.matchId)}&since=${since}`;
 
@@ -97,15 +108,7 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
         if (!Number.isFinite(seq)) return;
         // Client-side deduplication by seq
         if (seenSeqsRef.current.has(seq)) return;
-        seenSeqsRef.current.add(seq);
-        if (seenSeqsRef.current.size > 4000) {
-          const oldest = Math.min(...seenSeqsRef.current);
-          seenSeqsRef.current.delete(oldest);
-        }
-        if (seq > lastSeqRef.current) {
-          lastSeqRef.current = seq;
-          setLastSeq(seq);
-        }
+        markSeqSeen(seq);
         optsRef.current.onBall(msg as unknown as BallMessage);
       } else if (type === 'commentary_update') {
         optsRef.current.onCommentaryUpdate(Number(msg.seq), String(msg.commentary || ''));
@@ -143,10 +146,19 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
       const delay = Math.min(10_000, 600 * Math.pow(1.6, attempt)) + Math.floor(Math.random() * 250);
       reconnectTimerRef.current = window.setTimeout(connect, delay);
     };
-  }, []);
+  }, [markSeqSeen]);
 
+  // Connect once initial REST hydration finishes so we start near the live edge instead of replaying thousands of old balls
   useEffect(() => {
+    if (!opts.ready || initializedRef.current) return;
+    initializedRef.current = true;
     unmountedRef.current = false;
+
+    if (opts.initialSince > lastSeqRef.current) {
+      lastSeqRef.current = opts.initialSince;
+      setLastSeq(opts.initialSince);
+    }
+
     connect();
 
     const handleOnline = () => {
@@ -171,7 +183,7 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
       if (pingTimerRef.current) window.clearInterval(pingTimerRef.current);
       wsRef.current?.close();
     };
-  }, [connect]);
+  }, [opts.ready, opts.initialSince, connect]);
 
   const reconnectNow = useCallback(() => {
     retryAttemptRef.current = 0;
@@ -180,5 +192,5 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
     connect();
   }, [connect]);
 
-  return { status, lastSeq, seedInitialSeq, reconnectNow };
+  return { status, lastSeq, markSeqSeen, reconnectNow };
 }

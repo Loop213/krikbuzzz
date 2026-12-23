@@ -1,4 +1,4 @@
-export type UserRole = 'fan' | 'admin';
+export type UserRole = 'fan' | 'moderator' | 'admin' | 'super_admin';
 
 export interface User {
   id: string;
@@ -114,6 +114,52 @@ export interface ChatMessage {
   userId: string;
   userName: string;
   text: string;
+  replyToId?: string | null;
+  replyToPreview?: { userName: string; text: string } | null;
+  badge?: 'admin' | 'top_predictor' | 'new_fan' | string | null;
+  isSystem?: boolean;
+  reactions?: Record<string, number>;
+  createdAt: string;
+}
+
+export interface Poll {
+  id: string;
+  matchId: string;
+  question: string;
+  options: string[];
+  counts: number[];
+  totalVotes: number;
+  createdByName: string;
+  isSystem: boolean;
+  closesAt: string;
+  status: 'open' | 'closed' | string;
+  createdAt: string;
+}
+
+export type AskLanguage = 'english' | 'hinglish' | 'hindi';
+
+export interface AnswerCard {
+  title: string;
+  bigStat: string;
+  subtitle: string;
+  bars?: Array<{ label: string; value: number; max: number; suffix?: string }>;
+}
+
+export interface AskResponse {
+  answer: string;
+  refused?: boolean;
+  card?: AnswerCard;
+  followUps?: string[];
+  scope?: string;
+  language?: AskLanguage;
+}
+
+export interface AskHistoryItem {
+  id: string;
+  question: string;
+  answer: string;
+  scope?: string | null;
+  language?: string | null;
   createdAt: string;
 }
 
@@ -154,6 +200,34 @@ export interface InningsSummary {
   totalWickets: number;
   oversCompleted: string;
   highlights: string[];
+}
+
+export interface AnnouncementBanner {
+  id: string;
+  title: string;
+  message: string;
+  level: 'info' | 'warning' | 'success' | string;
+  expiresAt: string;
+}
+
+export interface MaintenanceState {
+  enabled: boolean;
+  message: string;
+}
+
+export interface FeatureFlags {
+  voiceAsk: boolean;
+  pwaBanner: boolean;
+  inningsSummary: boolean;
+  announcements: boolean;
+  chat: boolean;
+  predictions: boolean;
+}
+
+export interface PinnedChatMessage {
+  id: string;
+  userName: string;
+  text: string;
 }
 
 export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting' | 'offline';

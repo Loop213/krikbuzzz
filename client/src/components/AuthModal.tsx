@@ -233,6 +233,82 @@ export function AuthModal() {
                 ? 'Sign in'
                 : 'Create account'}
           </button>
+
+          {mode === 'login' && (
+            <div className="rounded-xl border border-[#1a3026] bg-[#06100c] p-3">
+              <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Quick Demo Access
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={async () => {
+                    setError('');
+                    setEmail('fan@krikbuzz.live');
+                    setPassword('DemoFan123!');
+                    setSubmitting(true);
+                    try {
+                      await login('fan@krikbuzz.live', 'DemoFan123!');
+                      setPassword('');
+                    } catch (err) {
+                      setError(err instanceof ApiError ? err.message : 'Demo fan login failed.');
+                    } finally {
+                      setSubmitting(false);
+                    }
+                  }}
+                  className="flex min-h-11 flex-col items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-500/12 px-2 py-1.5 text-center transition hover:bg-emerald-500/20 disabled:opacity-50"
+                >
+                  <span className="text-xs font-bold text-emerald-300">Demo User</span>
+                  <span className="text-[10px] text-slate-400">1-click fan login</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={async () => {
+                    const demoAdminEmail = import.meta.env.VITE_DEMO_ADMIN_EMAIL || 'admin@krikbuzz.live';
+                    const demoAdminPwd = import.meta.env.VITE_DEMO_ADMIN_PASSWORD || '';
+                    setError('');
+                    setEmail(demoAdminEmail);
+                    setPassword(demoAdminPwd);
+                    if (!demoAdminPwd) return;
+                    setSubmitting(true);
+                    try {
+                      await login(demoAdminEmail, demoAdminPwd);
+                      setPassword('');
+                    } catch (err) {
+                      setError(err instanceof ApiError ? err.message : 'Demo admin login failed.');
+                    } finally {
+                      setSubmitting(false);
+                    }
+                  }}
+                  className="flex min-h-11 flex-col items-center justify-center rounded-xl border border-yellow-500/40 bg-yellow-500/10 px-2 py-1.5 text-center transition hover:bg-yellow-500/20 disabled:opacity-50"
+                >
+                  <span className="text-xs font-bold text-yellow-200">Demo Admin</span>
+                  <span className="text-[10px] text-slate-400">
+                    {import.meta.env.VITE_DEMO_ADMIN_PASSWORD ? '1-click admin login' : 'Fill email (enter pwd)'}
+                  </span>
+                </button>
+              </div>
+              <div className="mt-2.5 space-y-1 text-[10px] text-slate-400">
+                <p>
+                  <strong className="text-emerald-300">Demo User:</strong>{' '}
+                  <span className="font-mono text-slate-200">fan@krikbuzz.live</span> /{' '}
+                  <span className="font-mono text-slate-200">DemoFan123!</span>
+                </p>
+                <p>
+                  <strong className="text-yellow-200">Demo Admin:</strong>{' '}
+                  <span className="font-mono text-slate-200">
+                    {import.meta.env.VITE_DEMO_ADMIN_EMAIL || 'admin@krikbuzz.live'}
+                  </span>{' '}
+                  /{' '}
+                  <span className="font-mono text-slate-200">
+                    {import.meta.env.VITE_DEMO_ADMIN_PASSWORD || '(set VITE_DEMO_ADMIN_PASSWORD)'}
+                  </span>
+                </p>
+              </div>
+            </div>
+          )}
         </form>
       </div>
     </dialog>

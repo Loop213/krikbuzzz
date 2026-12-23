@@ -174,6 +174,24 @@ Message `type` values emitted by the server:
 
 ---
 
+## Advanced Admin API (`/api/admin/*`)
+
+All `/api/admin/*` endpoints require a valid Bearer JWT (`401` if missing, `403` for fans). Granular roles: `super_admin`, `admin`, and `moderator` (moderators can only access announcements, moderation, chat pin/slow-mode, alerts, and global search). Every mutation is audit-logged in `AuditLog`.
+
+| Area | Endpoints |
+| :--- | :--- |
+| **Analytics & Audit** | `GET /api/admin/analytics?range=today\|7d\|30d\|custom`, `GET /api/admin/analytics/export`, `GET /api/admin/audit` |
+| **Broadcast & Maintenance** | `GET/POST /api/admin/announcements`, `DELETE /api/admin/announcements/:id`, `GET/PATCH /api/admin/maintenance` |
+| **Teams & Players** | `GET/POST /api/admin/teams`, `PATCH/DELETE /api/admin/teams/:id`, `POST /api/admin/teams/reset`, `GET /api/admin/teams/export`, `POST /api/admin/teams/import` |
+| **Matches & Simulator** | `GET/POST /api/admin/matches`, `POST /api/admin/matches/:id/start\|pause\|archive`, `GET /api/admin/simulator/presets`, `POST /api/admin/simulator/scenario`, `PATCH /api/admin/simulator/probabilities`, `POST /api/admin/load-test` |
+| **Users, Sessions & Flags** | `GET /api/admin/users`, `GET/PATCH /api/admin/users/:id`, `POST /api/admin/users/:id/force-logout`, `POST /api/admin/users/bulk`, `GET /api/admin/flags`, `PATCH /api/admin/flags/:id/clear` |
+| **Moderation Pro** | `GET/PATCH /api/admin/moderation/settings`, `POST /api/admin/moderation/test`, `GET /api/admin/moderation/queue`, `POST /api/admin/moderation/queue/:id/approve\|reject`, `PATCH /api/admin/chat/slow-mode`, `POST /api/admin/chat/pin`, `GET/DELETE /api/admin/chat/messages` |
+| **Predictions Pro** | `GET/PATCH /api/admin/predictions/settings`, `GET /api/admin/predictions/fraud`, `GET /api/admin/predictions/export`, `POST /api/admin/leaderboard/archive`, `GET /api/admin/leaderboard/snapshots` |
+| **AI Control Centre** | `GET/PATCH /api/admin/ai/settings`, `GET/PATCH /api/admin/ai/prompts`, `POST /api/admin/ai/prompts/rollback`, `POST /api/admin/ai/preview`, `GET/POST /api/admin/ai/quality` |
+| **System, Backup & Search** | `GET /api/admin/system`, `GET /api/admin/backup`, `POST /api/admin/restore`, `GET/PATCH /api/admin/retention`, `GET/DELETE /api/admin/errors`, `GET/PATCH /api/admin/feature-flags`, `GET /api/admin/alerts`, `PATCH /api/admin/alerts/:id/read`, `GET /api/admin/search?q=` |
+
+---
+
 ## Deploying to Render / Railway / Fly.io
 1. Push this repository to GitHub (`github.com/Loop213/krikbuzz-live`).
 2. Provision a free PostgreSQL database (Neon or Supabase) and copy `DATABASE_URL`.
@@ -188,3 +206,72 @@ Message `type` values emitted by the server:
 - **Voice Ask the Match:** Web Speech API microphone button in `AskMatch.tsx` (shown automatically on supporting browsers).
 - **Innings Summary (G2):** Broadcasts grounded 3-highlight `innings_summary` banners whenever an innings ends.
 # krikbuzzz
+
+---
+
+## Historical Match Data (Cricsheet)
+
+**Attribution:** `Historical data: Cricsheet.org (ODC-BY)` — license preserved at [data/cricsheet/LICENSE.txt](data/cricsheet/LICENSE.txt).
+
+### Official Download URLs Used
+- **IPL (JSON):** `https://cricsheet.org/downloads/ipl_json.zip` (~5.2 MB)
+- **Men's T20 Internationals (JSON):** `https://cricsheet.org/downloads/t20s_male_json.zip` (~14.8 MB)
+
+*(Optional future expansion URLs supported in `scripts/import-cricsheet.mjs`: `odis_male_json.zip`, `tests_male_json.zip`. You can also add BBL/PSL/etc. from https://cricsheet.org/downloads/.)*
+
+### Environment Variables
+```env
+CRICSHEET_COMPETITIONS="ipl,t20i"
+CRICSHEET_FROM_DATE="2025-12-23"
+CRICSHEET_MAX_MATCHES=500
+```
+
+### Running the Importer
+```bash
+npm run import:cricsheet
+# Force re-download archives:
+node scripts/import-cricsheet.mjs --force
+```
+- Downloads official zips into `data/cricsheet/raw/` (gitignored). If download is blocked, place the zip manually at `data/cricsheet/raw/ipl_json.zip` or `t20s_male_json.zip`.
+- Idempotent (skips already-imported `source_id`s), safe zip extraction (rejects path traversal), logs progress every 50 matches, skips corrupt files without crashing.
+- **Storage estimate (default slice):** ~500 T20 matches ≈ ~115,000 balls ≈ **25–40 MB** in PostgreSQL (including indexes).
+- **Important scope note:** Player & team stats from `/api/history/*` reflect **only the imported Cricsheet slice**, never full career totals.
+
+### Historical APIs (Read-Only)
+- `GET /api/history/meta`
+- `GET /api/history/matches?competition=&team=&from=&to=&search=&page=&limit=`
+- `GET /api/history/matches/:id`
+- `GET /api/history/matches/:id/balls?innings=&page=&limit=`
+- `GET /api/history/matches/:id/scorecard`
+- `GET /api/history/players/search?q=`
+- `GET /api/history/players/:name/stats`
+- `GET /api/history/teams/:team/stats`
+- Admin-only: `POST /api/admin/history/import`, `GET /api/admin/history/status`
+
+---
+
+## Ask the Match Pro & Live Fan Chat Pro
+
+### Ask the Match Enhancements
+- **Backward-compatible contract:** `POST /api/matches/:id/ask` accepts `{ question, language? }` (`english` | `hinglish` | `hindi`) and always returns `{ answer, refused, card?, followUps?, scope?, language }`.
+- **Grounded question types:** top/second scorer, most fours/sixes, best/most economical bowler, current partnership, last 5 overs, last 10 balls, balls since last boundary/wicket, RRR/runs needed/balls remaining/wickets in hand/projected score (labeled as projection), batsman vs bowler head-to-head, over-by-over summary, biggest over, player comparisons, and scoped Cricsheet historical lookups.
+- **New endpoints:**
+  - `GET /api/matches/:id/ask/suggestions` — situation-aware question chips
+  - `GET /api/matches/:id/ask/history` (auth) — per-user saved Q&A history
+  - `DELETE /api/matches/:id/ask/history` (auth) — clear user's history
+  - `POST /api/matches/:id/ask/feedback` — thumbs up/down with optional reason (`wrong number` / `unclear` / `other`)
+- **Rate limit:** 20 questions / minute per user or IP (`429 ASK_RATE_LIMITED`).
+- **UI features:** Answer Cards with mini horizontal bars, copy/share, follow-up chips, "Surprise me", scope label (`Live demo match · seq up to #N` or Cricsheet scope), Web Speech API voice input, and `speechSynthesis` read-aloud toggle.
+
+### Live Fan Chat Enhancements
+- **Backward-compatible contract:** `POST /api/matches/:id/chat` still enforces **5 messages / 10s → `429`** and **moderation → `422`** (not stored, not broadcast). Optional `replyToId` supported.
+- **New endpoints:**
+  - `GET /api/matches/:id/chat?before=<id>&limit=` — upward pagination (`hasMore`, `pinned`, `slowModeSeconds`, `onlineCount`)
+  - `POST /api/matches/:id/chat/:messageId/react` (auth) — toggle reaction (`❤️ 🔥 👏 😮`), one per user per message per emoji
+  - `POST /api/matches/:id/chat/:messageId/report` (auth) — report message to admin queue
+  - `GET /api/matches/:id/polls/active` — recent/active chat polls
+  - `POST /api/matches/:id/polls` (auth) — moderated poll creation (1 poll / 5 min for fans)
+  - `POST /api/matches/:id/polls/:pollId/vote` (auth) — **one vote per user** (re-voting updates the existing vote via DB upsert so total votes never inflate)
+  - Admin-only: `GET /api/admin/chat/reports`, `PATCH /api/admin/chat/reports/:id`
+- **New WebSocket message types (existing `ball` & `chat` unchanged):** `chat_reaction`, `chat_delete`, `typing` (ephemeral, throttled, 3s expiry, never stored in DB), `presence` (`onlineCount`), `moment_reaction` (throttled match moment bursts), `poll`, `poll_result`, `system` (wickets, 50/100 milestones, innings break, match result, prediction over settled — non-rate-limited).
+- **Safety & local blocking:** All messages, mentions, and URLs render strictly as React nodes (never `dangerouslySetInnerHTML`) to prevent XSS. User blocking is **local-only** (`localStorage` key `krikbuzz_blocked_users_v1`) so blocked users are hidden only for the blocker.

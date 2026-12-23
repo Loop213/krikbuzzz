@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  AnnouncementBanner,
   BallMessage,
   ChatMessage,
   ConnectionStatus,
+  FeatureFlags,
   InningsSummary,
   LeaderboardEntry,
+  MaintenanceState,
+  PinnedChatMessage,
+  Poll,
   PredictionResultEvent,
 } from '../types';
 
@@ -17,9 +22,21 @@ interface UseMatchSocketOptions {
   onCommentaryUpdate: (seq: number, commentary: string) => void;
   onChat: (msg: ChatMessage) => void;
   onChatHistory: (msgs: ChatMessage[]) => void;
+  onChatReaction?: (event: { messageId: string; emoji: string; counts: Record<string, number> }) => void;
+  onChatDelete?: (messageId: string) => void;
+  onTyping?: (typingCount: number) => void;
+  onPresence?: (onlineCount: number) => void;
+  onMomentReaction?: (event: { emoji: string; count: number }) => void;
+  onPoll?: (poll: Poll) => void;
+  onPollResult?: (event: { pollId: string; counts: number[]; totalVotes: number; status: string }) => void;
   onLeaderboard: (entries: LeaderboardEntry[]) => void;
   onPredictionResult: (result: PredictionResultEvent) => void;
   onInningsSummary: (summary: InningsSummary) => void;
+  onAnnouncement?: (ann: AnnouncementBanner) => void;
+  onMaintenance?: (m: MaintenanceState) => void;
+  onChatPinned?: (p: PinnedChatMessage | null) => void;
+  onSlowMode?: (seconds: number) => void;
+  onFeatureFlags?: (flags: FeatureFlags) => void;
 }
 
 export function useMatchSocket(opts: UseMatchSocketOptions) {
@@ -114,14 +131,69 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
         optsRef.current.onCommentaryUpdate(Number(msg.seq), String(msg.commentary || ''));
       } else if (type === 'chat') {
         optsRef.current.onChat(msg as unknown as ChatMessage);
+      } else if (type === 'system') {
+        optsRef.current.onChat({
+          id: String(msg.id || ''),
+          matchId: String(msg.matchId || ''),
+          userId: 'system',
+          userName: 'Match Centre',
+          text: String(msg.text || ''),
+          isSystem: true,
+          createdAt: String(msg.createdAt || new Date().toISOString()),
+        });
       } else if (type === 'chat_history') {
         optsRef.current.onChatHistory((msg.messages as ChatMessage[]) || []);
+      } else if (type === 'chat_reaction') {
+        optsRef.current.onChatReaction?.({
+          messageId: String(msg.messageId || ''),
+          emoji: String(msg.emoji || ''),
+          counts: (msg.counts as Record<string, number>) || {},
+        });
+      } else if (type === 'chat_delete') {
+        optsRef.current.onChatDelete?.(String(msg.messageId || ''));
+      } else if (type === 'typing') {
+        optsRef.current.onTyping?.(Number(msg.typingCount || 0));
+      } else if (type === 'presence') {
+        optsRef.current.onPresence?.(Number(msg.onlineCount || 0));
+      } else if (type === 'moment_reaction') {
+        optsRef.current.onMomentReaction?.({
+          emoji: String(msg.emoji || ''),
+          count: Number(msg.count || 0),
+        });
+      } else if (type === 'poll') {
+        if (msg.poll) optsRef.current.onPoll?.(msg.poll as Poll);
+      } else if (type === 'poll_result') {
+        optsRef.current.onPollResult?.({
+          pollId: String(msg.pollId || ''),
+          counts: (msg.counts as number[]) || [],
+          totalVotes: Number(msg.totalVotes || 0),
+          status: String(msg.status || 'open'),
+        });
       } else if (type === 'leaderboard') {
         optsRef.current.onLeaderboard((msg.leaderboard as LeaderboardEntry[]) || []);
       } else if (type === 'prediction_result') {
         optsRef.current.onPredictionResult(msg as unknown as PredictionResultEvent);
       } else if (type === 'innings_summary') {
         optsRef.current.onInningsSummary(msg as unknown as InningsSummary);
+      } else if (type === 'announcement') {
+        optsRef.current.onAnnouncement?.({
+          id: String(msg.id || ''),
+          title: String(msg.title || ''),
+          message: String(msg.message || ''),
+          level: String(msg.level || 'info'),
+          expiresAt: String(msg.expiresAt || ''),
+        });
+      } else if (type === 'maintenance') {
+        optsRef.current.onMaintenance?.({
+          enabled: Boolean(msg.enabled),
+          message: String(msg.message || ''),
+        });
+      } else if (type === 'chat_pinned') {
+        optsRef.current.onChatPinned?.((msg.message as PinnedChatMessage) || null);
+      } else if (type === 'slow_mode') {
+        optsRef.current.onSlowMode?.(Number(msg.seconds || 0));
+      } else if (type === 'feature_flags') {
+        optsRef.current.onFeatureFlags?.(msg.flags as unknown as FeatureFlags);
       }
     };
 
@@ -192,5 +264,17 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
     connect();
   }, [connect]);
 
-  return { status, lastSeq, markSeqSeen, reconnectNow };
+  const sendTyping = useCallback((isTyping: boolean) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'typing', isTyping }));
+    }
+  }, []);
+
+  const sendMomentReaction = useCallback((emoji: '🔥' | '👏' | '😮' | '❤️') => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'moment_reaction', emoji }));
+    }
+  }, []);
+
+  return { status, lastSeq, markSeqSeen, reconnectNow, sendTyping, sendMomentReaction };
 }

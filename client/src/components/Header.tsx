@@ -1,4 +1,4 @@
-import { Radio, RefreshCw, LogOut, UserCircle2, ShieldCheck } from 'lucide-react';
+import { History, Radio, RefreshCw, LogOut, UserCircle2, ShieldCheck } from 'lucide-react';
 import type { ConnectionStatus } from '../types';
 import { useAuth } from '../context/AuthContext';
 
@@ -6,10 +6,13 @@ interface HeaderProps {
   status: ConnectionStatus;
   lastSeq: number;
   onRetry: () => void;
+  onOpenAdmin?: () => void;
+  onOpenArchive?: () => void;
 }
 
-export function Header({ status, lastSeq, onRetry }: HeaderProps) {
+export function Header({ status, lastSeq, onRetry, onOpenAdmin, onOpenArchive }: HeaderProps) {
   const { user, openAuthModal, logout } = useAuth();
+  const isStaff = user && ['moderator', 'admin', 'super_admin'].includes(user.role);
 
   const statusConfig = {
     live: {
@@ -74,6 +77,16 @@ export function Header({ status, lastSeq, onRetry }: HeaderProps) {
 
         {/* Account Controls */}
         <nav aria-label="Account" className="flex shrink-0 items-center gap-2">
+          {onOpenArchive && (
+            <button
+              type="button"
+              onClick={onOpenArchive}
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-[#244335] bg-[#0b1712] px-3 text-xs font-bold text-slate-200 transition hover:border-emerald-400 hover:text-emerald-300"
+            >
+              <History className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <span className="hidden sm:inline">Match Archive</span>
+            </button>
+          )}
           {(status === 'offline' || status === 'reconnecting') && (
             <button
               type="button"
@@ -87,18 +100,38 @@ export function Header({ status, lastSeq, onRetry }: HeaderProps) {
 
           {user ? (
             <div className="flex items-center gap-2">
-              <div className="flex min-h-11 items-center gap-2 rounded-xl border border-[#1a3026] bg-[#0b1712] px-3 text-sm">
-                {user.role === 'admin' ? (
-                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-                ) : (
-                  <UserCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-                )}
+              {isStaff && onOpenAdmin && (
+                <button
+                  type="button"
+                  onClick={onOpenAdmin}
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/25"
+                >
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Admin Panel</span>
+                </button>
+              )}
+              <div className="flex min-h-11 items-center gap-2 rounded-xl border border-[#1a3026] bg-[#0b1712] px-2.5 text-sm">
+                <span
+                  aria-hidden="true"
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-extrabold ${
+                    isStaff
+                      ? 'bg-emerald-500 text-[#050d0a]'
+                      : 'bg-[#1a3026] text-emerald-300'
+                  }`}
+                >
+                  {user.name
+                    .split(/\s+/)
+                    .map((s) => s[0])
+                    .join('')
+                    .slice(0, 2)
+                    .toUpperCase()}
+                </span>
                 <span className="max-w-[100px] truncate font-semibold text-slate-100 sm:max-w-[160px]">
                   {user.name}
                 </span>
-                {user.role === 'admin' && (
+                {isStaff && (
                   <span className="hidden rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-300 sm:inline">
-                    Admin
+                    {user.role === 'super_admin' ? 'Super' : user.role}
                   </span>
                 )}
               </div>

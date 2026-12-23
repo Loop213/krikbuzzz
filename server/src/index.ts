@@ -5,6 +5,7 @@ import { prisma } from './db/prisma.js';
 import { ensureSeedData } from './db/seed.js';
 import { wsHub } from './services/wsHub.js';
 import { matchSimulator } from './services/simulator.js';
+import { startAnnouncementScheduler, stopAnnouncementScheduler } from './services/scheduler.js';
 
 async function main() {
   await ensureSeedData();
@@ -12,8 +13,8 @@ async function main() {
   const app = createApp();
   const server = http.createServer(app);
 
-  // Attach native ws WebSocket server on the SAME HTTP server at /ws
   wsHub.attach(server);
+  startAnnouncementScheduler();
 
   server.listen(env.port, () => {
     console.log(`[krikbuzz] HTTP + WS server listening on http://localhost:${env.port}`);
@@ -30,6 +31,7 @@ async function main() {
 
   const shutdown = async () => {
     console.log('[krikbuzz] Shutting down gracefully...');
+    stopAnnouncementScheduler();
     matchSimulator.stopAll();
     await wsHub.close();
     server.close();

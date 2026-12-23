@@ -10,3 +10,5 @@ dist
 coverage
 .DS_Store
 *.log
+data/cricsheet/raw/
+data/cricsheet/*.zip

@@ -90,7 +90,7 @@ describe('API contract integration tests', () => {
       password: env.adminPassword,
     });
     expect(good.status).toBe(200);
-    expect(good.body.user.role).toBe('admin');
+    expect(['admin', 'super_admin']).toContain(good.body.user.role);
     adminToken = good.body.token;
   });
 

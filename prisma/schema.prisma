@@ -8,75 +8,117 @@ datasource db {
 }
 
 model User {
-  id           String        @id @default(cuid())
-  email        String        @unique
-  name         String
-  passwordHash String
-  role         String        @default("fan")
-  createdAt    DateTime      @default(now())
-  predictions  Prediction[]
-  chatMessages ChatMessage[]
+  id              String           @id @default(cuid())
+  email           String           @unique
+  name            String
+  passwordHash    String
+  role            String           @default("fan")
+  isBanned        Boolean          @default(false)
+  banReason       String?
+  tokenVersion    Int              @default(1)
+  lastLoginAt     DateTime?
+  lastLoginIp     String?
+  createdAt       DateTime         @default(now())
+  predictions     Prediction[]
+  chatMessages    ChatMessage[]
+  sessions        UserSession[]
+  suspiciousFlags SuspiciousFlag[]
+}
+
+model UserSession {
+  id        String   @id @default(cuid())
+  userId    String
+  ipAddress String?
+  userAgent String?
+  issuedAt  DateTime @default(now())
+  expiresAt DateTime
+  revoked   Boolean  @default(false)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revoked])
+}
+
+model SuspiciousFlag {
+  id        String   @id @default(cuid())
+  userId    String
+  reason    String
+  severity  String   @default("medium")
+  cleared   Boolean  @default(false)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, cleared])
 }
 
 model Match {
-  id             String           @id
-  title          String
-  teamA          String
-  teamB          String
-  teamAShort     String
-  teamBShort     String
-  teamAPlayers   String
-  teamBPlayers   String
-  oversLimit     Int              @default(20)
-  status         String           @default("live")
-  currentCycle   Int              @default(1)
-  currentInnings Int              @default(1)
-  lastSeq        Int              @default(0)
-  target         Int?
-  winner         String?
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
-  balls          Ball[]
-  predictions    Prediction[]
-  chatMessages   ChatMessage[]
-  summaries      InningsSummary[]
+  id                String           @id
+  title             String
+  teamA             String
+  teamB             String
+  teamAShort        String
+  teamBShort        String
+  teamAColor        String           @default("#10b981")
+  teamBColor        String           @default("#3b82f6")
+  teamAPlayers      String
+  teamBPlayers      String
+  pendingTeamConfig String?
+  oversLimit        Int              @default(20)
+  status            String           @default("live")
+  isArchived        Boolean          @default(false)
+  scenario          String           @default("balanced")
+  probabilitiesJson String?
+  intervalMs        Int              @default(2500)
+  currentCycle      Int              @default(1)
+  currentInnings    Int              @default(1)
+  lastSeq           Int              @default(0)
+  target            Int?
+  winner            String?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  balls             Ball[]
+  predictions       Prediction[]
+  chatMessages      ChatMessage[]
+  summaries         InningsSummary[]
 }
 
 model Ball {
-  id              Int      @id @default(autoincrement())
-  matchId         String
-  seq             Int
-  matchCycle      Int      @default(1)
-  innings         Int
-  over            Int
-  ballInOver      Int
-  legalBall       Boolean
-  runs            Int
-  batRuns         Int      @default(0)
-  extraRuns       Int      @default(0)
-  extraType       String?
-  wicket          Boolean  @default(false)
-  wicketType      String?
-  batsman         String
-  nonStriker      String
-  bowler          String
-  battingTeam     String
-  bowlingTeam     String
-  commentary      String
-  totalRuns       Int
-  totalWickets    Int
-  oversCompleted  String
-  runRate         Float
-  target          Int?
-  requiredRunRate Float?
-  inningsEnded    Boolean  @default(false)
-  matchEnded      Boolean  @default(false)
-  winner          String?
-  timestamp       DateTime @default(now())
-  match           Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  id                Int      @id @default(autoincrement())
+  matchId           String
+  seq               Int
+  matchCycle        Int      @default(1)
+  innings           Int
+  over              Int
+  ballInOver        Int
+  legalBall         Boolean
+  runs              Int
+  batRuns           Int      @default(0)
+  extraRuns         Int      @default(0)
+  extraType         String?
+  wicket            Boolean  @default(false)
+  wicketType        String?
+  batsman           String
+  nonStriker        String
+  bowler            String
+  battingTeam       String
+  bowlingTeam       String
+  commentary        String
+  commentarySource  String   @default("template")
+  aiLatencyMs       Int?
+  totalRuns         Int
+  totalWickets      Int
+  oversCompleted    String
+  runRate           Float
+  target            Int?
+  requiredRunRate   Float?
+  inningsEnded      Boolean  @default(false)
+  matchEnded        Boolean  @default(false)
+  winner            String?
+  timestamp         DateTime @default(now())
+  match             Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
 
   @@unique([matchId, seq])
   @@index([matchId, matchCycle, innings, over])
+  @@index([timestamp])
 }
 
 model Prediction {
@@ -90,6 +132,9 @@ model Prediction {
   status        String    @default("pending")
   actualRuns    Int?
   pointsAwarded Int       @default(0)
+  ipAddress     String?
+  isArchived    Boolean   @default(false)
+  snapshotId    String?
   createdAt     DateTime  @default(now())
   scoredAt      DateTime?
   match         Match     @relation(fields: [matchId], references: [id], onDelete: Cascade)
@@ -98,17 +143,26 @@ model Prediction {
   @@unique([matchId, userId, matchCycle, innings, over])
   @@index([matchId, matchCycle, innings, over, status])
   @@index([matchId, userId])
+  @@index([createdAt])
 }
 
 model ChatMessage {
-  id        String   @id @default(cuid())
-  matchId   String
-  userId    String
-  userName  String
-  text      String
-  createdAt DateTime @default(now())
-  match     Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id               String         @id @default(cuid())
+  matchId          String
+  userId           String
+  userName         String
+  text             String
+  replyToId        String?        @map("reply_to_id")
+  isSystem         Boolean        @default(false) @map("is_system")
+  badge            String?
+  isPinned         Boolean        @default(false)
+  isArchived       Boolean        @default(false)
+  moderationStatus String         @default("approved")
+  moderationReason String?
+  createdAt        DateTime       @default(now())
+  match            Match          @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reactions        ChatReaction[]
 
   @@index([matchId, createdAt])
 }
@@ -127,4 +181,313 @@ model InningsSummary {
   match          Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
 
   @@unique([matchId, matchCycle, innings])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  adminId    String
+  adminEmail String
+  adminRole  String
+  action     String
+  target     String
+  oldValue   String?
+  newValue   String?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([action])
+}
+
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+model Announcement {
+  id             String    @id @default(cuid())
+  title          String
+  message        String
+  type           String    @default("info")
+  expiryMinutes  Int       @default(30)
+  expiresAt      DateTime
+  scheduledFor   DateTime?
+  sentAt         DateTime?
+  status         String    @default("sent")
+  clientCount    Int       @default(0)
+  createdById    String
+  createdByEmail String
+  createdAt      DateTime  @default(now())
+
+  @@index([status, expiresAt])
+  @@index([createdAt])
+}
+
+model TeamConfig {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  shortName   String
+  color       String   @default("#10b981")
+  playersJson String
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model ModerationQueueItem {
+  id         String    @id @default(cuid())
+  matchId    String
+  userId     String
+  userName   String
+  text       String
+  reason     String
+  source     String    @default("rule")
+  status     String    @default("pending")
+  reviewedBy String?
+  reviewedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([status, createdAt])
+}
+
+model LeaderboardSnapshot {
+  id             String   @id @default(cuid())
+  matchId        String
+  name           String
+  fromCycle      Int      @default(1)
+  entriesJson    String
+  createdByEmail String
+  createdAt      DateTime @default(now())
+
+  @@index([matchId, createdAt])
+}
+
+model PromptVersion {
+  id             String   @id @default(cuid())
+  kind           String
+  version        Int
+  prompt         String
+  createdByEmail String
+  createdAt      DateTime @default(now())
+
+  @@unique([kind, version])
+}
+
+model AiQualityLog {
+  id           String   @id @default(cuid())
+  kind         String
+  inputSummary String
+  outputText   String
+  rating       String
+  source       String   @default("ai")
+  latencyMs    Int?
+  ratedByEmail String
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model AskLog {
+  id        String   @id @default(cuid())
+  matchId   String
+  question  String
+  answer    String
+  refused   Boolean  @default(false)
+  source    String   @default("deterministic")
+  latencyMs Int?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model ErrorLog {
+  id         String   @id @default(cuid())
+  route      String
+  method     String
+  statusCode Int
+  message    String
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model AdminAlert {
+  id        String   @id @default(cuid())
+  kind      String
+  severity  String   @default("warning")
+  title     String
+  message   String
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([isRead, createdAt])
+}
+
+model HistoricalMatch {
+  id            String              @id @default(cuid())
+  sourceId      String              @unique @map("source_id")
+  date          DateTime
+  venue         String
+  city          String?
+  team1         String
+  team2         String
+  tossWinner    String?             @map("toss_winner")
+  tossDecision  String?             @map("toss_decision")
+  matchType     String              @map("match_type")
+  competition   String
+  winner        String?
+  resultText    String              @map("result_text")
+  playerOfMatch String?             @map("player_of_match")
+  createdAt     DateTime            @default(now()) @map("created_at")
+  innings       HistoricalInnings[]
+  balls         HistoricalBall[]
+
+  @@index([date])
+  @@index([competition])
+  @@index([team1])
+  @@index([team2])
+  @@map("historical_matches")
+}
+
+model HistoricalInnings {
+  id            String          @id @default(cuid())
+  matchId       String          @map("match_id")
+  inningsNumber Int             @map("innings_number")
+  team          String
+  totalRuns     Int             @map("total_runs")
+  totalWickets  Int             @map("total_wickets")
+  totalOvers    String          @map("total_overs")
+  match         HistoricalMatch @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, inningsNumber])
+  @@index([matchId])
+  @@map("historical_innings")
+}
+
+model HistoricalBall {
+  id                Int             @id @default(autoincrement())
+  matchId           String          @map("match_id")
+  inningsNumber     Int             @map("innings_number")
+  over              Int
+  ball              Int
+  batter            String
+  bowler            String
+  nonStriker        String          @map("non_striker")
+  runsBatter        Int             @map("runs_batter")
+  runsExtras        Int             @map("runs_extras")
+  runsTotal         Int             @map("runs_total")
+  extraType         String?         @map("extra_type")
+  wicketKind        String?         @map("wicket_kind")
+  playerOut         String?         @map("player_out")
+  fielders          String?
+  cumulativeRuns    Int             @default(0) @map("cumulative_runs")
+  cumulativeWickets Int             @default(0) @map("cumulative_wickets")
+  match             HistoricalMatch @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@index([matchId, inningsNumber, over, ball])
+  @@index([batter])
+  @@index([bowler])
+  @@map("historical_balls")
+}
+
+model HistoricalImportLog {
+  id              String   @id @default(cuid())
+  competitions    String
+  fromDate        String   @map("from_date")
+  maxMatches      Int      @map("max_matches")
+  matchesFound    Int      @map("matches_found")
+  matchesImported Int      @map("matches_imported")
+  matchesSkipped  Int      @map("matches_skipped")
+  ballsImported   Int      @map("balls_imported")
+  errorsCount     Int      @map("errors_count")
+  status          String   @default("completed")
+  triggeredBy     String   @default("cli") @map("triggered_by")
+  notes           String?
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("historical_import_logs")
+}
+
+model ChatReaction {
+  id        String      @id @default(cuid())
+  messageId String      @map("message_id")
+  userId    String      @map("user_id")
+  emoji     String
+  createdAt DateTime    @default(now()) @map("created_at")
+  message   ChatMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId, emoji])
+  @@index([messageId])
+  @@map("chat_reactions")
+}
+
+model ChatReport {
+  id         String   @id @default(cuid())
+  messageId  String   @map("message_id")
+  matchId    String   @map("match_id")
+  reporterId String   @map("reporter_id")
+  reason     String
+  status     String   @default("open")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([matchId, status])
+  @@map("chat_reports")
+}
+
+model Poll {
+  id            String     @id @default(cuid())
+  matchId       String     @map("match_id")
+  question      String
+  optionsJson   String     @map("options_json")
+  createdById   String     @map("created_by_id")
+  createdByName String     @map("created_by_name")
+  isSystem      Boolean    @default(false) @map("is_system")
+  closesAt      DateTime   @map("closes_at")
+  status        String     @default("open")
+  createdAt     DateTime   @default(now()) @map("created_at")
+  votes         PollVote[]
+
+  @@index([matchId, status])
+  @@map("polls")
+}
+
+model PollVote {
+  id          String   @id @default(cuid())
+  pollId      String   @map("poll_id")
+  userId      String   @map("user_id")
+  optionIndex Int      @map("option_index")
+  createdAt   DateTime @default(now()) @map("created_at")
+  poll        Poll     @relation(fields: [pollId], references: [id], onDelete: Cascade)
+
+  @@unique([pollId, userId])
+  @@map("poll_votes")
+}
+
+model AskHistory {
+  id        String   @id @default(cuid())
+  matchId   String   @map("match_id")
+  userId    String   @map("user_id")
+  question  String
+  answer    String
+  scope     String
+  language  String   @default("english")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId, matchId, createdAt])
+  @@map("ask_history")
+}
+
+model AskFeedback {
+  id        String   @id @default(cuid())
+  matchId   String   @map("match_id")
+  userId    String?  @map("user_id")
+  question  String
+  answer    String
+  rating    String
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("ask_feedback")
 }

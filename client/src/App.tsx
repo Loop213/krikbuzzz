@@ -13,12 +13,20 @@ import { FanChat } from './components/FanChat';
 import { AskMatch } from './components/AskMatch';
 import { InningsSummaryBanner } from './components/InningsSummaryBanner';
 import { AdminControls } from './components/AdminControls';
+import { AdminDashboard } from './components/admin/AdminDashboard';
+import { MatchArchive } from './components/MatchArchive';
 import { MobileMiniScoreBar } from './components/MobileMiniScoreBar';
+import { AlertTriangle, Megaphone, X } from 'lucide-react';
 import type {
+  AnnouncementBanner,
   BallMessage,
   ChatMessage,
+  FeatureFlags,
   InningsSummary,
   LeaderboardEntry,
+  MaintenanceState,
+  PinnedChatMessage,
+  Poll,
   PredictionResultEvent,
   ScoreboardView,
   UserPrediction,
@@ -44,6 +52,26 @@ function MatchCentre() {
   const [myPredictions, setMyPredictions] = useState<UserPrediction[]>([]);
   const [summaries, setSummaries] = useState<InningsSummary[]>([]);
   const [lastResult, setLastResult] = useState<PredictionResultEvent | null>(null);
+  const [announcements, setAnnouncements] = useState<AnnouncementBanner[]>([]);
+  const [dismissedAnnIds, setDismissedAnnIds] = useState<Set<string>>(new Set());
+  const [maintenance, setMaintenance] = useState<MaintenanceState>({ enabled: false, message: '' });
+  const [featureFlags, setFeatureFlags] = useState<FeatureFlags>({
+    voiceAsk: true,
+    pwaBanner: true,
+    inningsSummary: true,
+    announcements: true,
+    chat: true,
+    predictions: true,
+  });
+  const [pinnedChat, setPinnedChat] = useState<PinnedChatMessage | null>(null);
+  const [slowModeSeconds, setSlowModeSeconds] = useState(0);
+  const [onlineCount, setOnlineCount] = useState(0);
+  const [typingCount, setTypingCount] = useState(0);
+  const [momentCounts, setMomentCounts] = useState<Record<string, number>>({});
+  const [polls, setPolls] = useState<Poll[]>([]);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [wsReady, setWsReady] = useState(false);
   const [initialWsSince, setInitialWsSince] = useState(0);
@@ -85,14 +113,16 @@ function MatchCentre() {
     setLoading(true);
     setError('');
     try {
-      const [matchData, lbData] = await Promise.all([
+      const [matchData, lbData, pollsRes] = await Promise.all([
         api.getMatch(MATCH_ID),
         api.getLeaderboard(MATCH_ID),
+        api.getActivePolls(MATCH_ID).catch(() => ({ polls: [] as Poll[] })),
       ]);
       setScoreboard(matchData.scoreboard);
       persistOfflineScoreboard(matchData.scoreboard);
       setSummaries(matchData.summaries || []);
       setLeaderboard(lbData);
+      setPolls(pollsRes.polls || []);
 
       // Hydrate recent deliveries immediately on first paint so WS starts near the live edge
       // instead of replaying thousands of old balls on every fresh page load
@@ -329,6 +359,34 @@ function MatchCentre() {
     setChatMessages(msgs);
   }, []);
 
+  const handleChatReaction = useCallback(
+    (evt: { messageId: string; emoji: string; counts: Record<string, number> }) => {
+      setChatMessages((prev) =>
+        prev.map((m) => (m.id === evt.messageId ? { ...m, reactions: evt.counts } : m))
+      );
+    },
+    []
+  );
+
+  const handleChatDelete = useCallback((messageId: string) => {
+    setChatMessages((prev) => prev.filter((m) => m.id !== messageId));
+  }, []);
+
+  const handlePrependOlderChat = useCallback((older: ChatMessage[]) => {
+    setChatMessages((prev) => {
+      const seen = new Set(prev.map((m) => m.id));
+      const uniqueOlder = older.filter((m) => !seen.has(m.id));
+      return [...uniqueOlder, ...prev];
+    });
+  }, []);
+
+  const handlePollUpdated = useCallback((poll: Poll) => {
+    setPolls((prev) => {
+      const filtered = prev.filter((p) => p.id !== poll.id);
+      return [poll, ...filtered].slice(0, 3);
+    });
+  }, []);
+
   const handleLeaderboard = useCallback((entries: LeaderboardEntry[]) => {
     setLeaderboard(entries);
   }, []);
@@ -358,7 +416,7 @@ function MatchCentre() {
     });
   }, []);
 
-  const { status, lastSeq, markSeqSeen, reconnectNow } = useMatchSocket({
+  const { status, lastSeq, markSeqSeen, reconnectNow, sendTyping, sendMomentReaction } = useMatchSocket({
     matchId: MATCH_ID,
     ready: wsReady,
     initialSince: initialWsSince,
@@ -366,9 +424,34 @@ function MatchCentre() {
     onCommentaryUpdate: handleCommentaryUpdate,
     onChat: handleChat,
     onChatHistory: handleChatHistory,
+    onChatReaction: handleChatReaction,
+    onChatDelete: handleChatDelete,
+    onTyping: (count) => setTypingCount(count),
+    onPresence: (count) => setOnlineCount(count),
+    onMomentReaction: (evt) =>
+      setMomentCounts((prev) => ({ ...prev, [evt.emoji]: evt.count })),
+    onPoll: handlePollUpdated,
+    onPollResult: (evt) =>
+      setPolls((prev) =>
+        prev.map((p) =>
+          p.id === evt.pollId
+            ? { ...p, counts: evt.counts, totalVotes: evt.totalVotes, status: evt.status }
+            : p
+        )
+      ),
     onLeaderboard: handleLeaderboard,
     onPredictionResult: handlePredictionResult,
     onInningsSummary: handleInningsSummary,
+    onAnnouncement: (ann) => {
+      setAnnouncements((prev) => {
+        if (prev.some((a) => a.id === ann.id)) return prev;
+        return [ann, ...prev].slice(0, 3);
+      });
+    },
+    onMaintenance: (m) => setMaintenance(m),
+    onChatPinned: (p) => setPinnedChat(p),
+    onSlowMode: (s) => setSlowModeSeconds(s),
+    onFeatureFlags: (f) => setFeatureFlags((prev) => ({ ...prev, ...f })),
   });
 
   // Safety fallback polling: if WebSocket is NOT live (e.g. corporate proxy or Vercel without VITE_WS_URL),
@@ -422,9 +505,39 @@ function MatchCentre() {
       .sort((a, b) => a.seq - b.seq);
   }, [balls]);
 
+  if (archiveOpen) {
+    return <MatchArchive onClose={() => setArchiveOpen(false)} />;
+  }
+
+  if (adminOpen && user && ['moderator', 'admin', 'super_admin'].includes(user.role)) {
+    return <AdminDashboard onClose={() => setAdminOpen(false)} />;
+  }
+
+  const visibleAnnouncements = featureFlags.announcements
+    ? announcements.filter((a) => !dismissedAnnIds.has(a.id) && (!a.expiresAt || new Date(a.expiresAt).getTime() > Date.now()))
+    : [];
+
+  const chatDisabledReason = maintenance.enabled
+    ? maintenance.message || 'Chat is paused during maintenance.'
+    : !featureFlags.chat
+      ? 'Fan chat is currently disabled by an admin.'
+      : null;
+
+  const predDisabledReason = maintenance.enabled
+    ? maintenance.message || 'Predictions are paused during maintenance.'
+    : !featureFlags.predictions
+      ? 'Predictions are currently disabled by an admin.'
+      : null;
+
   return (
     <div className="flex min-h-dvh flex-col overflow-x-clip">
-      <Header status={status} lastSeq={lastSeq} onRetry={reconnectNow} />
+      <Header
+        status={status}
+        lastSeq={lastSeq}
+        onRetry={reconnectNow}
+        onOpenAdmin={() => setAdminOpen(true)}
+        onOpenArchive={() => setArchiveOpen(true)}
+      />
 
       {/* Centralized polite screen-reader announcer */}
       <div className="visually-hidden" aria-live="polite" aria-atomic="true">
@@ -435,6 +548,45 @@ function MatchCentre() {
         id="main-content"
         className="mx-auto w-full max-w-[1800px] flex-1 px-4 py-5 pb-24 md:px-6 lg:py-6 lg:pb-8"
       >
+        {maintenance.enabled && (
+          <div
+            role="status"
+            className="mb-4 flex items-center gap-2.5 rounded-2xl border border-yellow-500/45 bg-yellow-500/12 px-4 py-3 text-sm text-yellow-100"
+          >
+            <AlertTriangle className="h-5 w-5 shrink-0 text-yellow-300" aria-hidden="true" />
+            <span>{maintenance.message || 'Maintenance mode active. Live scores continue.'}</span>
+          </div>
+        )}
+
+        {visibleAnnouncements.map((a) => (
+          <div
+            key={a.id}
+            role="status"
+            className={`mb-4 flex items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-sm ${
+              a.level === 'warning'
+                ? 'border-yellow-500/45 bg-yellow-500/12 text-yellow-100'
+                : a.level === 'success'
+                  ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-100'
+                  : 'border-blue-500/45 bg-blue-500/12 text-blue-100'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <Megaphone className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div>
+                <strong className="font-bold">{a.title}</strong>
+                <p className="text-xs opacity-90">{a.message}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss announcement"
+              onClick={() => setDismissedAnnIds((prev) => new Set(prev).add(a.id))}
+              className="rounded p-1 opacity-75 hover:opacity-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        ))}
         {error && (
           <div
             role="alert"
@@ -469,7 +621,7 @@ function MatchCentre() {
               />
             </div>
 
-            {summaries.length > 0 && (
+            {featureFlags.inningsSummary && summaries.length > 0 && (
               <div className="order-2 min-w-0 lg:order-none">
                 <InningsSummaryBanner summaries={summaries} />
               </div>
@@ -495,6 +647,7 @@ function MatchCentre() {
                 scoreboard={scoreboard}
                 myPredictions={myPredictions}
                 lastResult={lastResult}
+                disabledReason={predDisabledReason}
                 onDismissResult={() => {
                   if (resultClearTimerRef.current) window.clearTimeout(resultClearTimerRef.current);
                   setLastResult(null);
@@ -510,18 +663,35 @@ function MatchCentre() {
             </div>
 
             <div className="order-7 min-w-0 lg:order-none">
-              <AskMatch matchId={MATCH_ID} />
+              <AskMatch
+                matchId={MATCH_ID}
+                matchSituationKey={`${scoreboard?.innings || 1}-${scoreboard?.totalWickets || 0}-${scoreboard?.currentOver || 0}`}
+              />
             </div>
 
             <div className="order-8 min-w-0 lg:order-none">
-              <FanChat matchId={MATCH_ID} messages={chatMessages} />
+              <FanChat
+                matchId={MATCH_ID}
+                messages={chatMessages}
+                pinnedMessage={pinnedChat}
+                slowModeSeconds={slowModeSeconds}
+                onlineCount={onlineCount}
+                typingCount={typingCount}
+                momentCounts={momentCounts}
+                polls={polls}
+                disabledReason={chatDisabledReason}
+                onTyping={sendTyping}
+                onMomentReaction={sendMomentReaction}
+                onPrependOlder={handlePrependOlderChat}
+                onPollUpdated={handlePollUpdated}
+              />
             </div>
           </aside>
         </div>
       </main>
 
       <footer className="mt-4 border-t border-[#1a3026] bg-[#050d0a] px-4 py-5 pb-20 text-center text-xs text-slate-400 lg:pb-5">
-        Krikbuzz Live · Real-time WebSocket replay, grounded AI &amp; PWA offline scorecard · Built by Vivek Kumar
+        Krikbuzz Live · Historical data: Cricsheet.org (ODC-BY) · Built by Vivek Kumar
       </footer>
 
       <MobileMiniScoreBar scoreboard={scoreboard} />

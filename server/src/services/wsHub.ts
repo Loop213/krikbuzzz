@@ -1,12 +1,55 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import { prisma } from '../db/prisma.js';
+import { getSetting } from './settings.js';
 
 export type WsOutgoingMessage =
   | ({ type: 'ball'; seq: number } & Record<string, unknown>)
   | { type: 'commentary_update'; matchId: string; seq: number; commentary: string }
-  | { type: 'chat'; id: string; matchId: string; userId: string; userName: string; text: string; createdAt: string }
-  | { type: 'chat_history'; matchId: string; messages: Array<{ id: string; matchId: string; userId: string; userName: string; text: string; createdAt: string }> }
+  | {
+      type: 'chat';
+      id: string;
+      matchId: string;
+      userId: string;
+      userName: string;
+      text: string;
+      replyToId?: string | null;
+      replyToPreview?: { userName: string; text: string } | null;
+      badge?: string | null;
+      isSystem?: boolean;
+      reactions?: Record<string, number>;
+      createdAt: string;
+    }
+  | {
+      type: 'system';
+      id: string;
+      matchId: string;
+      text: string;
+      isSystem: true;
+      createdAt: string;
+    }
+  | {
+      type: 'chat_reaction';
+      matchId: string;
+      messageId: string;
+      emoji: string;
+      counts: Record<string, number>;
+      userId: string;
+      action: 'added' | 'removed';
+    }
+  | { type: 'chat_delete'; matchId: string; messageId: string }
+  | { type: 'moment_reaction'; matchId: string; emoji: string; count: number }
+  | { type: 'typing'; matchId: string; typingCount: number }
+  | { type: 'presence'; matchId: string; onlineCount: number }
+  | { type: 'poll'; matchId: string; poll: Record<string, unknown> }
+  | { type: 'poll_result'; matchId: string; pollId: string; counts: number[]; totalVotes: number; status: string }
+  | {
+      type: 'chat_history';
+      matchId: string;
+      messages: Array<Record<string, unknown>>;
+    }
+  | { type: 'chat_pinned'; matchId: string; message: { id: string; userName: string; text: string } | null }
+  | { type: 'slow_mode'; matchId: string; seconds: number }
   | { type: 'leaderboard'; matchId: string; leaderboard: Array<Record<string, unknown>> }
   | {
       type: 'prediction_result';
@@ -29,23 +72,39 @@ export type WsOutgoingMessage =
       oversCompleted: string;
       highlights: string[];
     }
+  | {
+      type: 'announcement';
+      id: string;
+      title: string;
+      message: string;
+      level: 'info' | 'warning' | 'success';
+      expiresAt: string;
+    }
+  | { type: 'maintenance'; enabled: boolean; message: string }
+  | { type: 'feature_flags'; flags: Record<string, boolean> }
   | { type: 'replay_complete'; matchId: string; replayedCount: number; lastSeq: number }
   | { type: 'error'; error: string }
   | { type: 'pong'; ts: number };
 
 interface ManagedClient {
+  id: string;
   ws: WebSocket;
   matchId: string;
   state: 'replaying' | 'live';
   buffer: WsOutgoingMessage[];
   lastSentSeq: number;
   isAlive: boolean;
+  lastTypingAt: number;
+  lastMomentAt: number;
 }
 
 class MatchWsHub {
   private wss: WebSocketServer | null = null;
   private clientsByMatch = new Map<string, Set<ManagedClient>>();
+  private typingByMatch = new Map<string, Map<string, number>>(); // matchId -> clientId -> expiresAt
+  private momentCounts = new Map<string, Map<string, number>>(); // matchId -> emoji -> count
   private heartbeatTimer: NodeJS.Timeout | null = null;
+  private clientSeq = 0;
   private readonly heartbeatIntervalMs = 25_000;
 
   attach(server: HttpServer): void {
@@ -85,15 +144,17 @@ class MatchWsHub {
     const parsedSince = rawSince !== null ? Number(rawSince) : 0;
     const since = Number.isFinite(parsedSince) && parsedSince >= 0 ? Math.floor(parsedSince) : 0;
 
-    // Register immediately in "replaying" state BEFORE any async DB query
-    // so live balls bowled during replay are buffered, never lost or interleaved.
+    this.clientSeq += 1;
     const client: ManagedClient = {
+      id: `c${this.clientSeq}`,
       ws,
       matchId,
       state: 'replaying',
       buffer: [],
       lastSentSeq: since,
       isAlive: true,
+      lastTypingAt: 0,
+      lastMomentAt: 0,
     };
 
     let room = this.clientsByMatch.get(matchId);
@@ -111,11 +172,32 @@ class MatchWsHub {
       client.isAlive = true;
       try {
         const msg = JSON.parse(data.toString());
-        if (msg && msg.type === 'ping') {
+        if (!msg) return;
+        if (msg.type === 'ping') {
           this.safeSend(ws, JSON.stringify({ type: 'pong', ts: Date.now() }));
+        } else if (msg.type === 'typing') {
+          // Never stored in DB; throttled & auto-expires after 3s
+          const now = Date.now();
+          if (msg.isTyping && now - client.lastTypingAt < 800) return;
+          client.lastTypingAt = now;
+          this.updateTyping(matchId, client.id, Boolean(msg.isTyping));
+        } else if (msg.type === 'moment_reaction') {
+          const emoji = String(msg.emoji || '');
+          if (emoji !== '🔥' && emoji !== '👏' && emoji !== '😮' && emoji !== '❤️') return;
+          const now = Date.now();
+          if (now - client.lastMomentAt < 600) return; // anti-flood throttle
+          client.lastMomentAt = now;
+          let mMap = this.momentCounts.get(matchId);
+          if (!mMap) {
+            mMap = new Map();
+            this.momentCounts.set(matchId, mMap);
+          }
+          const nextCount = (mMap.get(emoji) || 0) + 1;
+          mMap.set(emoji, nextCount);
+          this.broadcast(matchId, { type: 'moment_reaction', matchId, emoji, count: nextCount });
         }
       } catch {
-        // Ignore malformed non-JSON client frames
+        // Ignore malformed client frames
       }
     });
 
@@ -139,12 +221,12 @@ class MatchWsHub {
         return;
       }
 
+      // Broadcast updated online presence count
+      this.broadcastPresence(matchId);
+
       // Replay missed balls with seq > since in ascending order
       const missedBalls = await prisma.ball.findMany({
-        where: {
-          matchId,
-          seq: { gt: since },
-        },
+        where: { matchId, seq: { gt: since } },
         orderBy: { seq: 'asc' },
       });
 
@@ -162,32 +244,88 @@ class MatchWsHub {
         }
       }
 
-      // Also send last 50 chat messages on join (for Phase 5 chat hydration)
+      // Last 50 approved, non-archived chat messages with reactions
       const recentChat = await prisma.chatMessage.findMany({
-        where: { matchId },
+        where: { matchId, moderationStatus: 'approved', isArchived: false },
+        include: { reactions: true },
         orderBy: { createdAt: 'desc' },
         take: 50,
       });
 
       if (ws.readyState === WebSocket.OPEN) {
+        const replyIds = recentChat.map((m) => m.replyToId).filter((x): x is string => Boolean(x));
+        const replies = replyIds.length
+          ? await prisma.chatMessage.findMany({
+              where: { id: { in: replyIds } },
+              select: { id: true, userName: true, text: true },
+            })
+          : [];
+        const replyMap = new Map(replies.map((r) => [r.id, { userName: r.userName, text: r.text }]));
+
         this.safeSend(
           ws,
           JSON.stringify({
             type: 'chat_history',
             matchId,
-            messages: recentChat.reverse().map((m) => ({
-              id: m.id,
-              matchId: m.matchId,
-              userId: m.userId,
-              userName: m.userName,
-              text: m.text,
-              createdAt: m.createdAt.toISOString(),
-            })),
+            messages: recentChat.reverse().map((m) => {
+              const counts: Record<string, number> = {};
+              for (const r of m.reactions) counts[r.emoji] = (counts[r.emoji] || 0) + 1;
+              return {
+                id: m.id,
+                matchId: m.matchId,
+                userId: m.userId,
+                userName: m.userName,
+                text: m.text,
+                replyToId: m.replyToId,
+                replyToPreview: m.replyToId ? replyMap.get(m.replyToId) || null : null,
+                badge: m.badge,
+                isSystem: m.isSystem,
+                reactions: counts,
+                createdAt: m.createdAt.toISOString(),
+              };
+            }),
           })
         );
+
+        const [pinned, activeAnns, maint, slowMode, flags] = await Promise.all([
+          prisma.chatMessage.findFirst({
+            where: { matchId, isPinned: true },
+            select: { id: true, userName: true, text: true },
+          }),
+          prisma.announcement.findMany({
+            where: { status: 'sent', expiresAt: { gt: new Date() } },
+            orderBy: { sentAt: 'desc' },
+            take: 3,
+          }),
+          getSetting('maintenance'),
+          getSetting('chat_slow_mode'),
+          getSetting('feature_flags'),
+        ]);
+
+        if (pinned) {
+          this.safeSend(ws, JSON.stringify({ type: 'chat_pinned', matchId, message: pinned }));
+        }
+
+        for (const a of activeAnns.reverse()) {
+          this.safeSend(
+            ws,
+            JSON.stringify({
+              type: 'announcement',
+              id: a.id,
+              title: a.title,
+              message: a.message,
+              level: a.type,
+              expiresAt: a.expiresAt.toISOString(),
+            })
+          );
+        }
+
+        this.safeSend(ws, JSON.stringify({ type: 'maintenance', enabled: maint.enabled, message: maint.message }));
+        this.safeSend(ws, JSON.stringify({ type: 'slow_mode', matchId, seconds: slowMode.seconds }));
+        this.safeSend(ws, JSON.stringify({ type: 'feature_flags', flags: flags as unknown as Record<string, boolean> }));
+        this.safeSend(ws, JSON.stringify({ type: 'presence', matchId, onlineCount: this.getClientCount(matchId) }));
       }
 
-      // Flush buffered live messages, dropping any ball already replayed (seq <= lastSentSeq)
       while (client.buffer.length > 0) {
         const queued = client.buffer.shift()!;
         if (ws.readyState !== WebSocket.OPEN) break;
@@ -218,6 +356,29 @@ class MatchWsHub {
       }
       ws.close(1011, 'Internal replay error');
     }
+  }
+
+  private updateTyping(matchId: string, clientId: string, isTyping: boolean): void {
+    let map = this.typingByMatch.get(matchId);
+    if (!map) {
+      map = new Map();
+      this.typingByMatch.set(matchId, map);
+    }
+    const now = Date.now();
+    if (isTyping) {
+      map.set(clientId, now + 3000);
+    } else {
+      map.delete(clientId);
+    }
+    for (const [cid, exp] of map.entries()) {
+      if (exp < now) map.delete(cid);
+    }
+    this.broadcast(matchId, { type: 'typing', matchId, typingCount: map.size });
+  }
+
+  private broadcastPresence(matchId: string): void {
+    const onlineCount = this.getClientCount(matchId);
+    this.broadcast(matchId, { type: 'presence', matchId, onlineCount });
   }
 
   private formatBallMessage(ball: {
@@ -285,10 +446,6 @@ class MatchWsHub {
     };
   }
 
-  /**
-   * Broadcasts a message to all connected clients of a match.
-   * Pre-serializes JSON ONCE (no per-client DB queries or repeated JSON.stringify).
-   */
   broadcast(matchId: string, message: WsOutgoingMessage): void {
     const room = this.clientsByMatch.get(matchId);
     if (!room || room.size === 0) return;
@@ -311,6 +468,27 @@ class MatchWsHub {
         this.safeSend(client.ws, serialized);
       }
     }
+  }
+
+  broadcastAll(message: WsOutgoingMessage): number {
+    const serialized = JSON.stringify(message);
+    let sent = 0;
+
+    for (const room of this.clientsByMatch.values()) {
+      for (const client of room) {
+        if (client.ws.readyState !== WebSocket.OPEN) {
+          this.removeClient(client);
+          continue;
+        }
+        if (client.state === 'replaying') {
+          client.buffer.push(message);
+        } else {
+          this.safeSend(client.ws, serialized);
+        }
+        sent += 1;
+      }
+    }
+    return sent;
   }
 
   broadcastBall(matchId: string, ball: Parameters<MatchWsHub['formatBallMessage']>[0]): void {
@@ -351,17 +529,20 @@ class MatchWsHub {
       try {
         ws.send(payload);
       } catch {
-        // Socket closing concurrently
+        // socket closing
       }
     }
   }
 
   private removeClient(client: ManagedClient): void {
     const room = this.clientsByMatch.get(client.matchId);
-    if (room) {
-      room.delete(client);
+    if (room && room.delete(client)) {
+      const tMap = this.typingByMatch.get(client.matchId);
+      if (tMap) tMap.delete(client.id);
       if (room.size === 0) {
         this.clientsByMatch.delete(client.matchId);
+      } else {
+        this.broadcastPresence(client.matchId);
       }
     }
   }
@@ -378,6 +559,7 @@ class MatchWsHub {
       }
     }
     this.clientsByMatch.clear();
+    this.typingByMatch.clear();
     return new Promise((resolve) => {
       this.wss!.close(() => {
         this.wss = null;

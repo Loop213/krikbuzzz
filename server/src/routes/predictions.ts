@@ -4,6 +4,8 @@ import { prisma } from '../db/prisma.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { getLeaderboard, isValidBucket } from '../services/predictions.js';
+import { getSetting } from '../services/settings.js';
+import { raiseSuspiciousFlag } from '../services/audit.js';
 
 export const predictionsRouter = Router();
 
@@ -13,11 +15,26 @@ const createPredictionSchema = z.object({
   bucket: z.string(),
 });
 
+const lateAttempts = new Map<string, number>();
+
 predictionsRouter.post(
   '/matches/:id/predictions',
   requireAuth,
   asyncHandler(async (req, res) => {
     const matchId = String(req.params.id);
+
+    // Check maintenance mode & feature flag
+    const [maint, flags] = await Promise.all([
+      getSetting('maintenance'),
+      getSetting('feature_flags'),
+    ]);
+    if (maint.enabled) {
+      throw new AppError(503, maint.message || 'Predictions are paused during maintenance.', 'MAINTENANCE_MODE');
+    }
+    if (!flags.predictions) {
+      throw new AppError(503, 'Predictions are currently disabled by an admin.', 'FEATURE_DISABLED');
+    }
+
     const match = await prisma.match.findUnique({ where: { id: matchId } });
     if (!match) {
       throw new AppError(404, `Match '${matchId}' not found`, 'MATCH_NOT_FOUND');
@@ -33,7 +50,6 @@ predictionsRouter.post(
       throw new AppError(400, `over must be between 1 and ${match.oversLimit}`, 'INVALID_OVER');
     }
 
-    // Lock check 1: if match is already in innings 2, innings 1 is locked
     if (match.currentInnings > parsed.innings) {
       throw new AppError(
         422,
@@ -42,7 +58,6 @@ predictionsRouter.post(
       );
     }
 
-    // Lock check 2: over is locked once the first legal ball of that over has been bowled
     const legalBallCount = await prisma.ball.count({
       where: {
         matchId,
@@ -54,6 +69,15 @@ predictionsRouter.post(
     });
 
     if (legalBallCount >= 1) {
+      const count = (lateAttempts.get(req.user!.id) || 0) + 1;
+      lateAttempts.set(req.user!.id, count);
+      if (count >= 3) {
+        void raiseSuspiciousFlag({
+          userId: req.user!.id,
+          reason: `Repeated late prediction attempts (${count}x after over lock)`,
+          severity: 'medium',
+        });
+      }
       throw new AppError(
         422,
         `Predictions for innings ${parsed.innings} over ${parsed.over} are locked because that over has already started.`,
@@ -61,7 +85,6 @@ predictionsRouter.post(
       );
     }
 
-    // Duplicate check: one prediction per user per innings+over in the current cycle
     const existing = await prisma.prediction.findUnique({
       where: {
         matchId_userId_matchCycle_innings_over: {
@@ -82,6 +105,12 @@ predictionsRouter.post(
       );
     }
 
+    const fwd = req.headers['x-forwarded-for'];
+    const ip =
+      typeof fwd === 'string' && fwd.length > 0
+        ? fwd.split(',')[0].trim().slice(0, 64)
+        : (req.ip || '').slice(0, 64);
+
     const prediction = await prisma.prediction.create({
       data: {
         matchId,
@@ -91,6 +120,7 @@ predictionsRouter.post(
         over: parsed.over,
         bucket: parsed.bucket,
         status: 'pending',
+        ipAddress: ip || null,
       },
     });
 
@@ -127,6 +157,7 @@ predictionsRouter.get(
         matchId,
         userId: req.user!.id,
         matchCycle: match.currentCycle,
+        isArchived: false,
       },
       orderBy: [{ innings: 'desc' }, { over: 'desc' }],
     });

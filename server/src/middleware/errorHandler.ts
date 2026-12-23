@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import { ZodError } from 'zod';
+import { recordErrorLog } from '../services/audit.js';
 
 export class AppError extends Error {
   statusCode: number;
@@ -23,8 +24,16 @@ export function asyncHandler(
   };
 }
 
-export function errorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction): void {
+export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction): void {
   if (err instanceof AppError) {
+    if (err.statusCode >= 500) {
+      void recordErrorLog({
+        route: req.originalUrl || req.path,
+        method: req.method,
+        statusCode: err.statusCode,
+        message: err.message,
+      });
+    }
     res.status(err.statusCode).json({
       error: err.message,
       ...(err.code ? { code: err.code } : {}),
@@ -62,7 +71,15 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
     }
   }
 
+  const msg = err instanceof Error ? err.message : 'Internal server error';
   console.error('[ERROR]', err);
+  void recordErrorLog({
+    route: req.originalUrl || req.path,
+    method: req.method,
+    statusCode: 500,
+    message: msg,
+  });
+
   res.status(500).json({
     error: 'Internal server error',
     code: 'INTERNAL_ERROR',

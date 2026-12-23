@@ -12,7 +12,7 @@ export function AdminControls({ matchId }: AdminControlsProps) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string>('');
 
-  if (user?.role !== 'admin') return null;
+  if (user?.role !== 'admin' && user?.role !== 'super_admin') return null;
 
   const runAction = async (action: 'step' | 'start' | 'pause' | 'speed', intervalMs?: number) => {
     setBusy(true);

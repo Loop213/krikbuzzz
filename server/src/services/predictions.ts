@@ -1,4 +1,5 @@
 import { prisma } from '../db/prisma.js';
+import { getSetting } from './settings.js';
 
 export const PREDICTION_BUCKETS = ['0-5', '6-10', '11+'] as const;
 export type PredictionBucket = (typeof PREDICTION_BUCKETS)[number];
@@ -13,13 +14,18 @@ export function getBucketForRuns(runs: number): PredictionBucket {
   return '11+';
 }
 
-export function calculatePredictionPoints(predicted: PredictionBucket, actualRuns: number): number {
+export function calculatePredictionPoints(
+  predicted: PredictionBucket,
+  actualRuns: number,
+  exactPoints = 10,
+  adjacentPoints = 3
+): number {
   const actualBucket = getBucketForRuns(actualRuns);
-  if (predicted === actualBucket) return 10;
+  if (predicted === actualBucket) return exactPoints;
 
   const predIdx = PREDICTION_BUCKETS.indexOf(predicted);
   const actualIdx = PREDICTION_BUCKETS.indexOf(actualBucket);
-  if (Math.abs(predIdx - actualIdx) === 1) return 3;
+  if (Math.abs(predIdx - actualIdx) === 1) return adjacentPoints;
 
   return 0;
 }
@@ -33,11 +39,14 @@ export interface LeaderboardEntry {
   exactHits: number;
 }
 
-export async function getLeaderboard(matchId: string): Promise<LeaderboardEntry[]> {
+export async function getLeaderboard(matchId: string, includeArchived = false): Promise<LeaderboardEntry[]> {
+  const settings = await getSetting('prediction_settings');
+
   const scored = await prisma.prediction.findMany({
     where: {
       matchId,
       status: 'scored',
+      ...(includeArchived ? {} : { isArchived: false, matchCycle: { gte: settings.activeFromCycle } }),
     },
     select: {
       userId: true,
@@ -63,7 +72,7 @@ export async function getLeaderboard(matchId: string): Promise<LeaderboardEntry[
     };
     existing.points += row.pointsAwarded;
     existing.predictions += 1;
-    if (row.pointsAwarded === 10) existing.exactHits += 1;
+    if (row.pointsAwarded === settings.exactPoints) existing.exactHits += 1;
     stats.set(row.userId, existing);
   }
 
@@ -79,10 +88,6 @@ export async function getLeaderboard(matchId: string): Promise<LeaderboardEntry[
   }));
 }
 
-/**
- * Scores all pending predictions for a completed over idempotently.
- * Safe to invoke multiple times (e.g., on restart) — each prediction is scored strictly once.
- */
 export async function scoreCompletedOver(params: {
   matchId: string;
   matchCycle: number;
@@ -95,6 +100,7 @@ export async function scoreCompletedOver(params: {
   results: Array<{ userId: string; bucket: string; pointsAwarded: number }>;
 }> {
   const { matchId, matchCycle, innings, over } = params;
+  const settings = await getSetting('prediction_settings');
 
   const ballsInOver = await prisma.ball.findMany({
     where: { matchId, matchCycle, innings, over },
@@ -125,8 +131,12 @@ export async function scoreCompletedOver(params: {
   await prisma.$transaction(async (tx) => {
     for (const pred of pending) {
       const bucket = isValidBucket(pred.bucket) ? pred.bucket : '0-5';
-      const points = calculatePredictionPoints(bucket, actualRuns);
-      // Conditional update guarantees idempotency under concurrency or restarts
+      const points = calculatePredictionPoints(
+        bucket,
+        actualRuns,
+        settings.exactPoints,
+        settings.adjacentPoints
+      );
       const updated = await tx.prediction.updateMany({
         where: { id: pred.id, status: 'pending' },
         data: {

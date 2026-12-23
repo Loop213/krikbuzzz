@@ -3,6 +3,7 @@ import { prisma } from '../db/prisma.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { deriveScoreboard, parsePlayers, toMatchMeta, type BallRecord } from '../services/scorecard.js';
 import { matchSimulator } from '../services/simulator.js';
+import { getSetting } from '../services/settings.js';
 
 export const matchesRouter = Router();
 
@@ -10,6 +11,7 @@ matchesRouter.get(
   '/matches',
   asyncHandler(async (_req, res) => {
     const matches = await prisma.match.findMany({
+      where: { isArchived: false },
       orderBy: { createdAt: 'asc' },
     });
 
@@ -20,10 +22,13 @@ matchesRouter.get(
       teamB: m.teamB,
       teamAShort: m.teamAShort,
       teamBShort: m.teamBShort,
+      teamAColor: m.teamAColor,
+      teamBColor: m.teamBColor,
       teamAPlayers: parsePlayers(m.teamAPlayers),
       teamBPlayers: parsePlayers(m.teamBPlayers),
       oversLimit: m.oversLimit,
       status: m.status,
+      scenario: m.scenario,
       currentCycle: m.currentCycle,
       currentInnings: m.currentInnings,
       lastSeq: m.lastSeq,
@@ -45,16 +50,30 @@ matchesRouter.get(
       throw new AppError(404, `Match '${matchId}' not found`, 'MATCH_NOT_FOUND');
     }
 
-    const cycleBalls = (await prisma.ball.findMany({
-      where: { matchId, matchCycle: match.currentCycle },
-      orderBy: { seq: 'asc' },
-    })) as BallRecord[];
+    const [cycleBalls, summaries, maint, flags, slowMode, activeAnnouncements, pinned] = await Promise.all([
+      prisma.ball.findMany({
+        where: { matchId, matchCycle: match.currentCycle },
+        orderBy: { seq: 'asc' },
+      }) as Promise<BallRecord[]>,
+      prisma.inningsSummary.findMany({
+        where: { matchId, matchCycle: match.currentCycle },
+        orderBy: { innings: 'asc' },
+      }),
+      getSetting('maintenance'),
+      getSetting('feature_flags'),
+      getSetting('chat_slow_mode'),
+      prisma.announcement.findMany({
+        where: { status: 'sent', expiresAt: { gt: new Date() } },
+        orderBy: { sentAt: 'desc' },
+        take: 3,
+      }),
+      prisma.chatMessage.findFirst({
+        where: { matchId, isPinned: true },
+        select: { id: true, userName: true, text: true },
+      }),
+    ]);
 
     const scoreboard = deriveScoreboard(toMatchMeta(match), cycleBalls);
-    const summaries = await prisma.inningsSummary.findMany({
-      where: { matchId, matchCycle: match.currentCycle },
-      orderBy: { innings: 'asc' },
-    });
 
     res.json({
       match: {
@@ -64,8 +83,11 @@ matchesRouter.get(
         teamB: match.teamB,
         teamAShort: match.teamAShort,
         teamBShort: match.teamBShort,
+        teamAColor: match.teamAColor,
+        teamBColor: match.teamBColor,
         oversLimit: match.oversLimit,
         status: match.status,
+        scenario: match.scenario,
         currentCycle: match.currentCycle,
         currentInnings: match.currentInnings,
         lastSeq: match.lastSeq,
@@ -76,6 +98,7 @@ matchesRouter.get(
       scoreboard,
       summaries: summaries.map((s) => ({
         innings: s.innings,
+        matchCycle: s.matchCycle,
         battingTeam: s.battingTeam,
         totalRuns: s.totalRuns,
         totalWickets: s.totalWickets,
@@ -87,6 +110,17 @@ matchesRouter.get(
             return [];
           }
         })(),
+      })),
+      maintenance: maint,
+      featureFlags: flags,
+      slowModeSeconds: slowMode.seconds,
+      pinnedChat: pinned,
+      announcements: activeAnnouncements.map((a) => ({
+        id: a.id,
+        title: a.title,
+        message: a.message,
+        level: a.type,
+        expiresAt: a.expiresAt.toISOString(),
       })),
     });
   })

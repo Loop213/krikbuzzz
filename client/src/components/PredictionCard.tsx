@@ -9,6 +9,7 @@ interface PredictionCardProps {
   scoreboard: ScoreboardView | null;
   myPredictions: UserPrediction[];
   lastResult: PredictionResultEvent | null;
+  disabledReason?: string | null;
   onDismissResult: () => void;
   onPredictionCreated: (pred: UserPrediction) => void;
 }
@@ -24,6 +25,7 @@ export function PredictionCard({
   scoreboard,
   myPredictions,
   lastResult,
+  disabledReason,
   onDismissResult,
   onPredictionCreated,
 }: PredictionCardProps) {
@@ -37,7 +39,8 @@ export function PredictionCard({
   const openOver = scoreboard?.nextPredictionOver ?? null;
   // Never allow displaying a stale/past over number as "Open" while match is ahead!
   const isOpen = Boolean(
-    scoreboard?.predictionOverOpen &&
+    !disabledReason &&
+      scoreboard?.predictionOverOpen &&
       !scoreboard?.matchEnded &&
       openOver !== null &&
       openOver >= currentOver &&
@@ -63,13 +66,15 @@ export function PredictionCard({
     .filter((p) => p.innings === innings)
     .sort((a, b) => b.over - a.over);
 
-  const lockedReason = !scoreboard
-    ? 'Waiting for match state…'
-    : scoreboard.matchEnded
-      ? 'Match completed — next cycle starts shortly.'
-      : openOver === null
-        ? 'Innings complete — predictions reopen next innings.'
-        : `Over ${currentOver} has already started.`;
+  const lockedReason = disabledReason
+    ? disabledReason
+    : !scoreboard
+      ? 'Waiting for match state…'
+      : scoreboard.matchEnded
+        ? 'Match completed — next cycle starts shortly.'
+        : openOver === null
+          ? 'Innings complete — predictions reopen next innings.'
+          : `Over ${currentOver} has already started.`;
 
   const handlePredict = async (bucket: '0-5' | '6-10' | '11+') => {
     if (!user) {

@@ -18,6 +18,7 @@
     "db:push:sqlite": "prisma db push --schema=prisma/schema.sqlite.prisma",
     "db:migrate": "prisma migrate deploy --schema=prisma/schema.prisma",
     "db:seed": "tsx server/src/db/seed.ts",
+    "import:cricsheet": "node scripts/import-cricsheet.mjs",
     "test": "vitest run",
     "test:unit": "vitest run server/tests/unit",
     "test:integration": "vitest run server/tests/integration",

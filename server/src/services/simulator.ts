@@ -172,165 +172,164 @@ class MatchSimulator {
   }
 
   private async executeBall(matchId: string, forcedOutcome?: BallOutcome): Promise<BallRecord> {
-    const result = await prisma.$transaction(async (tx) => {
-      const match = await tx.match.findUnique({ where: { id: matchId } });
-      if (!match) {
-        throw new Error(`Match '${matchId}' not found`);
-      }
+    // Perform read + state computation OUTSIDE the interactive DB transaction
+    // (per-match serialization is already guaranteed by handle.inFlight)
+    // so cross-region Neon latency never hits Prisma's 5s transaction timeout (P2028).
+    const match = await prisma.match.findUnique({ where: { id: matchId } });
+    if (!match) {
+      throw new Error(`Match '${matchId}' not found`);
+    }
 
-      const meta = toMatchMeta(match);
-      let activeCycle = match.currentCycle;
-      let activeInnings = match.currentInnings;
-      let target = match.target;
+    const meta = toMatchMeta(match);
+    let activeCycle = match.currentCycle;
+    let activeInnings = match.currentInnings;
+    let target = match.target;
 
-      // Load balls for the current cycle
-      let cycleBalls = (await tx.ball.findMany({
-        where: { matchId, matchCycle: activeCycle },
-        orderBy: { seq: 'asc' },
-      })) as BallRecord[];
+    // Load balls for the current cycle
+    let cycleBalls = (await prisma.ball.findMany({
+      where: { matchId, matchCycle: activeCycle },
+      orderBy: { seq: 'asc' },
+    })) as BallRecord[];
 
-      // Check if previous ball ended the innings or match — seamlessly transition on next ball!
-      const lastBallInCycle = cycleBalls[cycleBalls.length - 1];
-      if (lastBallInCycle?.matchEnded) {
-        // Start a brand-new cycle (seq NEVER resets!)
-        activeCycle += 1;
-        activeInnings = 1;
-        target = null;
-        cycleBalls = [];
-      } else if (lastBallInCycle?.inningsEnded && activeInnings === 1) {
-        activeInnings = 2;
-        const inn1Runs = cycleBalls
-          .filter((b) => b.innings === 1)
-          .reduce((sum, b) => sum + b.runs, 0);
-        target = inn1Runs + 1;
-      }
+    // Check if previous ball ended the innings or match — seamlessly transition on next ball!
+    const lastBallInCycle = cycleBalls[cycleBalls.length - 1];
+    if (lastBallInCycle?.matchEnded) {
+      // Start a brand-new cycle (seq NEVER resets!)
+      activeCycle += 1;
+      activeInnings = 1;
+      target = null;
+      cycleBalls = [];
+    } else if (lastBallInCycle?.inningsEnded && activeInnings === 1) {
+      activeInnings = 2;
+      const inn1Runs = cycleBalls
+        .filter((b) => b.innings === 1)
+        .reduce((sum, b) => sum + b.runs, 0);
+      target = inn1Runs + 1;
+    }
 
-      const inningsBalls = cycleBalls.filter((b) => b.innings === activeInnings);
-      const teams = getTeamsForCycleInnings(meta, activeCycle, activeInnings);
+    const inningsBalls = cycleBalls.filter((b) => b.innings === activeInnings);
+    const teams = getTeamsForCycleInnings(meta, activeCycle, activeInnings);
 
-      const state = computeInningsState(
-        inningsBalls,
-        teams.battingTeam,
-        teams.bowlingTeam,
-        teams.battingPlayers,
-        teams.bowlingPlayers,
-        meta.oversLimit,
-        activeInnings === 2 ? target : null
-      );
+    const state = computeInningsState(
+      inningsBalls,
+      teams.battingTeam,
+      teams.bowlingTeam,
+      teams.battingPlayers,
+      teams.bowlingPlayers,
+      meta.oversLimit,
+      activeInnings === 2 ? target : null
+    );
 
-      // Roll ball outcome
-      const outcome = forcedOutcome ?? rollBallOutcome();
+    // Roll ball outcome
+    const outcome = forcedOutcome ?? rollBallOutcome();
 
-      const newTotalRuns = state.totalRuns + outcome.runs;
-      const newTotalWickets = state.totalWickets + (outcome.wicket ? 1 : 0);
-      const newLegalBalls = state.legalBalls + (outcome.legalBall ? 1 : 0);
-      const oversCompleted = formatOvers(newLegalBalls);
-      const runRate = calculateRunRate(newTotalRuns, newLegalBalls);
+    const newTotalRuns = state.totalRuns + outcome.runs;
+    const newTotalWickets = state.totalWickets + (outcome.wicket ? 1 : 0);
+    const newLegalBalls = state.legalBalls + (outcome.legalBall ? 1 : 0);
+    const oversCompleted = formatOvers(newLegalBalls);
+    const runRate = calculateRunRate(newTotalRuns, newLegalBalls);
 
-      const overNumber = Math.floor(state.legalBalls / 6) + 1;
-      const ballInOver = outcome.legalBall
-        ? (state.legalBalls % 6) + 1
-        : state.legalBalls % 6;
+    const overNumber = Math.floor(state.legalBalls / 6) + 1;
+    const ballInOver = outcome.legalBall
+      ? (state.legalBalls % 6) + 1
+      : state.legalBalls % 6;
 
-      const requiredRunRate =
-        activeInnings === 2 && target !== null
-          ? calculateRequiredRunRate(target, newTotalRuns, newLegalBalls, meta.oversLimit)
-          : null;
+    const requiredRunRate =
+      activeInnings === 2 && target !== null
+        ? calculateRequiredRunRate(target, newTotalRuns, newLegalBalls, meta.oversLimit)
+        : null;
 
-      const endCheck = isInningsComplete({
-        totalWickets: newTotalWickets,
-        legalBalls: newLegalBalls,
-        oversLimit: meta.oversLimit,
-        target: activeInnings === 2 ? target : null,
-        totalRuns: newTotalRuns,
-      });
-
-      const inningsEnded = endCheck.ended;
-      const matchEnded = activeInnings === 2 && inningsEnded;
-
-      let winner: string | null = null;
-      if (matchEnded) {
-        if (endCheck.reason === 'chase_won') {
-          winner = teams.battingTeam;
-        } else if (target !== null && newTotalRuns === target - 1) {
-          winner = 'Tie';
-        } else {
-          winner = teams.bowlingTeam;
-        }
-      }
-
-      const commentary = buildTemplateCommentary({
-        batsman: state.striker,
-        bowler: state.bowler,
-        runs: outcome.runs,
-        batRuns: outcome.batRuns,
-        extraType: outcome.extraType,
-        wicket: outcome.wicket,
-        wicketType: outcome.wicketType,
-        totalRuns: newTotalRuns,
-        totalWickets: newTotalWickets,
-        oversCompleted,
-        inningsEnded,
-        matchEnded,
-        winner,
-      });
-
-      // Atomically increment Match.lastSeq (strictly increasing forever, never resets!)
-      const updatedMatch = await tx.match.update({
-        where: { id: matchId },
-        data: {
-          lastSeq: { increment: 1 },
-          currentCycle: activeCycle,
-          currentInnings: activeInnings,
-          target: activeInnings === 2 ? target : null,
-          winner: matchEnded ? winner : null,
-        },
-        select: { lastSeq: true },
-      });
-
-      const savedBall = await tx.ball.create({
-        data: {
-          matchId,
-          seq: updatedMatch.lastSeq,
-          matchCycle: activeCycle,
-          innings: activeInnings,
-          over: overNumber,
-          ballInOver,
-          legalBall: outcome.legalBall,
-          runs: outcome.runs,
-          batRuns: outcome.batRuns,
-          extraRuns: outcome.extraRuns,
-          extraType: outcome.extraType,
-          wicket: outcome.wicket,
-          wicketType: outcome.wicketType,
-          batsman: state.striker,
-          nonStriker: state.nonStriker,
-          bowler: state.bowler,
-          battingTeam: teams.battingTeam,
-          bowlingTeam: teams.bowlingTeam,
-          commentary,
-          totalRuns: newTotalRuns,
-          totalWickets: newTotalWickets,
-          oversCompleted,
-          runRate,
-          target: activeInnings === 2 ? target : null,
-          requiredRunRate,
-          inningsEnded,
-          matchEnded,
-          winner,
-        },
-      });
-
-      const overCompleted = outcome.legalBall && ballInOver === 6;
-
-      return {
-        savedBall,
-        overCompleted,
-        inningsBallsAfter: inningsEnded ? [...inningsBalls, savedBall as BallRecord] : [],
-      };
+    const endCheck = isInningsComplete({
+      totalWickets: newTotalWickets,
+      legalBalls: newLegalBalls,
+      oversLimit: meta.oversLimit,
+      target: activeInnings === 2 ? target : null,
+      totalRuns: newTotalRuns,
     });
 
-    const { savedBall, overCompleted, inningsBallsAfter } = result;
+    const inningsEnded = endCheck.ended;
+    const matchEnded = activeInnings === 2 && inningsEnded;
+
+    let winner: string | null = null;
+    if (matchEnded) {
+      if (endCheck.reason === 'chase_won') {
+        winner = teams.battingTeam;
+      } else if (target !== null && newTotalRuns === target - 1) {
+        winner = 'Tie';
+      } else {
+        winner = teams.bowlingTeam;
+      }
+    }
+
+    const commentary = buildTemplateCommentary({
+      batsman: state.striker,
+      bowler: state.bowler,
+      runs: outcome.runs,
+      batRuns: outcome.batRuns,
+      extraType: outcome.extraType,
+      wicket: outcome.wicket,
+      wicketType: outcome.wicketType,
+      totalRuns: newTotalRuns,
+      totalWickets: newTotalWickets,
+      oversCompleted,
+      inningsEnded,
+      matchEnded,
+      winner,
+    });
+
+    // Keep the DB transaction minimal (only the 2 atomic writes) with generous cross-region timeout
+    const savedBall = await prisma.$transaction(
+      async (tx) => {
+        const updatedMatch = await tx.match.update({
+          where: { id: matchId },
+          data: {
+            lastSeq: { increment: 1 },
+            currentCycle: activeCycle,
+            currentInnings: activeInnings,
+            target: activeInnings === 2 ? target : null,
+            winner: matchEnded ? winner : null,
+          },
+          select: { lastSeq: true },
+        });
+
+        return tx.ball.create({
+          data: {
+            matchId,
+            seq: updatedMatch.lastSeq,
+            matchCycle: activeCycle,
+            innings: activeInnings,
+            over: overNumber,
+            ballInOver,
+            legalBall: outcome.legalBall,
+            runs: outcome.runs,
+            batRuns: outcome.batRuns,
+            extraRuns: outcome.extraRuns,
+            extraType: outcome.extraType,
+            wicket: outcome.wicket,
+            wicketType: outcome.wicketType,
+            batsman: state.striker,
+            nonStriker: state.nonStriker,
+            bowler: state.bowler,
+            battingTeam: teams.battingTeam,
+            bowlingTeam: teams.bowlingTeam,
+            commentary,
+            totalRuns: newTotalRuns,
+            totalWickets: newTotalWickets,
+            oversCompleted,
+            runRate,
+            target: activeInnings === 2 ? target : null,
+            requiredRunRate,
+            inningsEnded,
+            matchEnded,
+            winner,
+          },
+        });
+      },
+      { maxWait: 10_000, timeout: 15_000 }
+    );
+
+    const overCompleted = outcome.legalBall && ballInOver === 6;
+    const inningsBallsAfter = inningsEnded ? [...inningsBalls, savedBall as BallRecord] : [];
 
     // 1. Broadcast IMMEDIATELY after DB persistence (<1s fan-out, never waits for AI!)
     wsHub.broadcastBall(matchId, savedBall);

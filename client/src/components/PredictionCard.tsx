@@ -35,7 +35,14 @@ export function PredictionCard({
   const innings = scoreboard?.innings ?? 1;
   const currentOver = scoreboard?.currentOver ?? 1;
   const openOver = scoreboard?.nextPredictionOver ?? null;
-  const isOpen = Boolean(scoreboard?.predictionOverOpen && openOver !== null);
+  // Never allow displaying a stale/past over number as "Open" while match is ahead!
+  const isOpen = Boolean(
+    scoreboard?.predictionOverOpen &&
+      !scoreboard?.matchEnded &&
+      openOver !== null &&
+      openOver >= currentOver &&
+      openOver <= (scoreboard?.oversLimit ?? 20)
+  );
 
   // Clear feedback immediately when match cycle, innings, or target over advances
   // so stale messages like "Locked in 0-5 for Over 15" NEVER stick around!

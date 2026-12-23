@@ -66,6 +66,7 @@ function MatchCentre() {
     try {
       const sb = await api.getScoreboard(MATCH_ID);
       setScoreboard(sb);
+      setError('');
       persistOfflineScoreboard(sb);
     } catch {
       // keep cached/last scoreboard on transient errors
@@ -165,6 +166,8 @@ function MatchCentre() {
       if (ball.seq > latestSeqRef.current) {
         latestSeqRef.current = ball.seq;
       }
+      // Server IS reachable if we're receiving live balls — clear any stale offline banner!
+      setError('');
       setBalls((prev) => {
         if (prev.some((b) => b.seq === ball.seq)) return prev;
         const next = [...prev, ball];
@@ -173,11 +176,20 @@ function MatchCentre() {
 
       setScoreboard((prev) => {
         if (!prev) return prev;
+        const oversLimit = prev.oversLimit || 20;
+        const nextOver =
+          ball.inningsEnded || ball.matchEnded
+            ? null
+            : ball.over + 1 <= oversLimit
+              ? ball.over + 1
+              : null;
         const updated: ScoreboardView = {
           ...prev,
           matchCycle: ball.matchCycle,
           innings: ball.innings,
           currentOver: ball.over,
+          nextPredictionOver: nextOver,
+          predictionOverOpen: nextOver !== null,
           lastSeq: Math.max(prev.lastSeq, ball.seq),
           battingTeam: ball.battingTeam,
           bowlingTeam: ball.bowlingTeam,
@@ -187,6 +199,8 @@ function MatchCentre() {
           runRate: ball.runRate,
           target: ball.target,
           requiredRunRate: ball.requiredRunRate,
+          matchEnded: ball.matchEnded,
+          winner: ball.winner,
         };
         persistOfflineScoreboard(updated);
         return updated;

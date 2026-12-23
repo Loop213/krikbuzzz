@@ -1,0 +1,137 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --kb-bg: #050d0a;
+  --kb-surface: #0b1712;
+  --kb-surface-2: #102019;
+  --kb-border: #1a3026;
+  --kb-border-strong: #244335;
+  --kb-accent: #10b981;
+  --kb-accent-bright: #34d399;
+}
+
+@layer base {
+  html {
+    background-color: var(--kb-bg);
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow-x: clip;
+  }
+
+  body {
+    min-height: 100dvh;
+    overflow-x: clip;
+    background:
+      radial-gradient(ellipse 80% 42% at 50% -10%, rgba(16, 185, 129, 0.13), transparent 65%),
+      var(--kb-bg);
+    color: #f1f5f9;
+  }
+
+  :where(a:any-link, button, input, textarea, select, summary):focus-visible {
+    outline: 3px solid #22c55e;
+    outline-offset: 2px;
+  }
+}
+
+.kb-card {
+  border-radius: 16px;
+  border: 1px solid var(--kb-border);
+  background-color: var(--kb-surface);
+  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.025);
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+dialog::backdrop {
+  background: rgba(2, 7, 5, 0.8);
+  backdrop-filter: blur(5px);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars for sidebar & feeds */
+.kb-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #214033 transparent;
+}
+.kb-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.kb-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.kb-scroll::-webkit-scrollbar-thumb {
+  background-color: #214033;
+  border-radius: 999px;
+}
+
+@keyframes pulse-live {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.88);
+  }
+}
+
+@keyframes score-pop {
+  0% {
+    transform: scale(1);
+    color: #34d399;
+  }
+  40% {
+    transform: scale(1.035);
+    color: #6ee7b7;
+  }
+  100% {
+    transform: scale(1);
+    color: #ffffff;
+  }
+}
+
+@keyframes ball-highlight {
+  0% {
+    background-color: rgba(16, 185, 129, 0.16);
+    border-color: rgba(16, 185, 129, 0.55);
+  }
+  100% {
+    background-color: rgba(11, 23, 18, 0.9);
+  }
+}
+
+.animate-live-dot {
+  animation: pulse-live 1.7s ease-in-out infinite;
+}
+
+.animate-score-pop {
+  display: inline-block;
+  transform-origin: left center;
+  animation: score-pop 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-ball-enter {
+  animation: ball-highlight 1.2s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-live-dot,
+  .animate-score-pop,
+  .animate-ball-enter {
+    animation: none;
+  }
+}

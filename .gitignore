@@ -1,0 +1,12 @@
+node_modules
+dist
+.env
+.env.example
+.env.local
+*.db
+*.db-journal
+*.sqlite
+*.sqlite-journal
+coverage
+.DS_Store
+*.log

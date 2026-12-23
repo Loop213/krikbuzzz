@@ -43,6 +43,8 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers: Record<string, string> = {
@@ -53,7 +55,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const resp = await fetch(path, {
+  const resp = await fetch(`${API_BASE}${path}`, {
     ...options,
     headers,
   });

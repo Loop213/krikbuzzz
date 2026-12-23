@@ -47,9 +47,19 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
       return;
     }
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const rawWsBase = (import.meta.env.VITE_WS_URL || '').replace(/\/+$/, '');
+    const rawApiBase = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+    let wsOrigin: string;
+    if (rawWsBase) {
+      wsOrigin = rawWsBase;
+    } else if (rawApiBase) {
+      wsOrigin = rawApiBase.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+    } else {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      wsOrigin = `${protocol}//${window.location.host}`;
+    }
     const since = lastSeqRef.current;
-    const url = `${protocol}//${window.location.host}/ws?matchId=${encodeURIComponent(optsRef.current.matchId)}&since=${since}`;
+    const url = `${wsOrigin}/ws?matchId=${encodeURIComponent(optsRef.current.matchId)}&since=${since}`;
 
     setStatus(retryAttemptRef.current > 0 ? 'reconnecting' : 'connecting');
 

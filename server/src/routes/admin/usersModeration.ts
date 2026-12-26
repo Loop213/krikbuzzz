@@ -595,3 +595,38 @@ adminUsersModerationRouter.patch(
     res.json(updated);
   })
 );
+
+adminUsersModerationRouter.get(
+  '/polls/history',
+  requireAuth,
+  requireModerator,
+  asyncHandler(async (req, res) => {
+    const matchId = req.query.matchId ? String(req.query.matchId) : undefined;
+    const polls = await prisma.poll.findMany({
+      where: matchId ? { matchId } : undefined,
+      include: { votes: { select: { optionIndex: true } } },
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+    });
+    res.json({
+      polls: polls.map((p) => {
+        const options = JSON.parse(p.optionsJson) as string[];
+        const counts = options.map(() => 0);
+        for (const v of p.votes) {
+          if (v.optionIndex >= 0 && v.optionIndex < counts.length) counts[v.optionIndex] += 1;
+        }
+        return {
+          id: p.id,
+          matchId: p.matchId,
+          question: p.question,
+          options,
+          counts,
+          totalVotes: p.votes.length,
+          createdByName: p.createdByName,
+          status: p.status === 'closed' || p.closesAt.getTime() <= Date.now() ? 'closed' : 'open',
+          createdAt: p.createdAt.toISOString(),
+        };
+      }),
+    });
+  })
+);

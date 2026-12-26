@@ -230,32 +230,38 @@ export function Scoreboard({ scoreboard, recentOverBalls, loading }: ScoreboardP
         </div>
 
         {/* This Over Large Badges */}
-        <div className="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-[#1a3026] bg-[#06100c]/80 px-4 py-3">
-          <span className="shrink-0 text-xs font-bold uppercase tracking-wider text-slate-300">
-            This Over ({scoreboard.currentOver})
-          </span>
-          {recentOverBalls.length === 0 ? (
-            <span className="text-xs text-slate-400">Waiting for next delivery…</span>
-          ) : (
-            <ul className="flex flex-wrap items-center gap-2" aria-label="Deliveries in current over">
-              {recentOverBalls.map((b, idx) => {
-                const chip = getBallBadge(b);
-                const isLatest = idx === recentOverBalls.length - 1;
-                return (
-                  <li
-                    key={b.seq}
-                    title={`${chip.title} — ${b.commentary}`}
-                    className={`inline-flex h-10 min-w-10 items-center justify-center rounded-full border px-2.5 text-sm font-extrabold tabular-nums transition ${chip.cls} ${
-                      isLatest ? 'ring-2 ring-emerald-400/70 ring-offset-2 ring-offset-[#06100c]' : ''
-                    }`}
-                  >
-                    {chip.label}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
+        {(() => {
+          const displayedOver = recentOverBalls.length > 0 ? recentOverBalls[0].over : scoreboard.currentOver;
+          const isCompletedOver = displayedOver < scoreboard.currentOver;
+          return (
+            <div className="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-[#1a3026] bg-[#06100c]/80 px-4 py-3">
+              <span className="shrink-0 text-xs font-bold uppercase tracking-wider text-slate-300">
+                {isCompletedOver ? `Last Over (${displayedOver})` : `This Over (${displayedOver})`}
+              </span>
+              {recentOverBalls.length === 0 ? (
+                <span className="text-xs text-slate-400">Waiting for next delivery…</span>
+              ) : (
+                <ul className="flex flex-wrap items-center gap-2" aria-label={isCompletedOver ? 'Deliveries in previous over' : 'Deliveries in current over'}>
+                  {recentOverBalls.map((b, idx) => {
+                    const chip = getBallBadge(b);
+                    const isLatest = idx === recentOverBalls.length - 1;
+                    return (
+                      <li
+                        key={b.seq}
+                        title={`${chip.title} — ${b.commentary}`}
+                        className={`inline-flex h-10 min-w-10 items-center justify-center rounded-full border px-2.5 text-sm font-extrabold tabular-nums transition ${chip.cls} ${
+                          isLatest ? 'ring-2 ring-emerald-400/70 ring-offset-2 ring-offset-[#06100c]' : ''
+                        }`}
+                      >
+                        {chip.label}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          );
+        })()}
       </div>
     </section>
   );

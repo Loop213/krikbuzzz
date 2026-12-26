@@ -227,21 +227,27 @@ export function ModerationSection({ onToast }: { onToast: (msg: string, isErr?: 
   const [settings, setSettings] = useState<Record<string, any> | null>(null);
   const [queue, setQueue] = useState<Array<Record<string, any>>>([]);
   const [messages, setMessages] = useState<Array<Record<string, any>>>([]);
+  const [reports, setReports] = useState<Array<Record<string, any>>>([]);
+  const [pollHistory, setPollHistory] = useState<Array<Record<string, any>>>([]);
   const [testText, setTestText] = useState('');
   const [testRes, setTestRes] = useState<Record<string, any> | null>(null);
   const [wordsStr, setWordsStr] = useState('');
 
   const load = async () => {
     try {
-      const [s, q, m] = await Promise.all([
+      const [s, q, m, r, p] = await Promise.all([
         adminApi.getModSettings(),
         adminApi.getModQueue(),
         adminApi.getChatMessages('demo'),
+        adminApi.getChatReports('open'),
+        adminApi.getPollHistory('demo'),
       ]);
       setSettings(s);
       setWordsStr((s.blocklistWords || []).join(', '));
       setQueue(q.items);
       setMessages(m.messages);
+      setReports(r.reports);
+      setPollHistory(p.polls);
     } catch (e: any) {
       onToast(e.message, true);
     }
@@ -403,6 +409,82 @@ export function ModerationSection({ onToast }: { onToast: (msg: string, isErr?: 
               </li>
             ))}
           </ul>
+        </div>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="kb-card p-5">
+          <h3 className="mb-2 text-sm font-bold text-white">Fan Chat Reports ({reports.length})</h3>
+          {reports.length === 0 ? (
+            <p className="text-xs text-slate-400">No open reports.</p>
+          ) : (
+            <ul className="kb-scroll max-h-60 space-y-2 overflow-y-auto text-xs">
+              {reports.map((rep) => (
+                <li key={rep.id} className="rounded-xl border border-red-500/35 bg-red-500/10 p-3">
+                  <div className="font-bold text-red-200">{rep.reason}</div>
+                  <p className="mt-0.5 text-[11px] text-slate-300">Msg ID: {rep.messageId}</p>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void adminApi.updateChatReport(rep.id, 'resolved').then(() => {
+                          onToast('Report marked resolved.');
+                          void load();
+                        })
+                      }
+                      className="rounded-lg bg-emerald-500 px-3 py-1 font-bold text-[#050d0a]"
+                    >
+                      Resolve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void adminApi.updateChatReport(rep.id, 'dismissed').then(() => {
+                          onToast('Report dismissed.');
+                          void load();
+                        })
+                      }
+                      className="rounded-lg border border-[#244335] px-3 py-1 font-bold text-slate-200"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="kb-card p-5">
+          <h3 className="mb-2 text-sm font-bold text-white">Poll Results History ({pollHistory.length})</h3>
+          {pollHistory.length === 0 ? (
+            <p className="text-xs text-slate-400">No polls created yet.</p>
+          ) : (
+            <ul className="kb-scroll max-h-60 space-y-2 overflow-y-auto text-xs">
+              {pollHistory.map((p) => (
+                <li key={p.id} className="rounded-xl border border-[#1a3026] bg-[#06100c] p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-bold text-white">{p.question}</span>
+                    <span className="shrink-0 rounded bg-blue-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-blue-200">
+                      {p.status} · {p.totalVotes}v
+                    </span>
+                  </div>
+                  <div className="mt-1.5 space-y-1">
+                    {(p.options || []).map((opt: string, idx: number) => {
+                      const c = p.counts?.[idx] || 0;
+                      const pct = p.totalVotes > 0 ? Math.round((c / p.totalVotes) * 100) : 0;
+                      return (
+                        <div key={idx} className="flex items-center justify-between text-[11px] text-slate-300">
+                          <span className="truncate">{opt}</span>
+                          <span className="tabular-nums font-semibold text-emerald-300">{c} ({pct}%)</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
     </div>

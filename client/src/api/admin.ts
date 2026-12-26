@@ -150,6 +150,15 @@ export const adminApi = {
     adminReq<{ messages: Array<Record<string, any>> }>(`/api/admin/chat/messages?matchId=${matchId}`),
   deleteChatMessage: (id: string) =>
     adminReq<Record<string, any>>(`/api/admin/chat/messages/${id}`, { method: 'DELETE' }),
+  getChatReports: (status = 'open') =>
+    adminReq<{ reports: Array<Record<string, any>> }>(`/api/admin/chat/reports?status=${encodeURIComponent(status)}`),
+  updateChatReport: (id: string, status: 'open' | 'resolved' | 'dismissed') =>
+    adminReq<Record<string, any>>(`/api/admin/chat/reports/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+  getPollHistory: (matchId = 'demo') =>
+    adminReq<{ polls: Array<Record<string, any>> }>(`/api/admin/polls/history?matchId=${encodeURIComponent(matchId)}`),
 
   getPredictionSettings: () => adminReq<Record<string, any>>('/api/admin/predictions/settings'),
   updatePredictionSettings: (body: { exactPoints: number; adjacentPoints: number }) =>

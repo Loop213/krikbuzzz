@@ -9,21 +9,39 @@ export const DEFAULT_COMMENTARY_PROMPT =
 export const DEFAULT_ASK_PROMPT =
   'You are Krikbuzz Live assistant. Rephrase the provided verified match fact into ONE concise, natural sentence. STRICT RULES: (1) Use ONLY the exact numbers, players, and facts provided below. (2) NEVER add, guess, or invent any stat. (3) If data is missing, say you do not have that data.';
 
-// Simple per-minute AI call limiter & error counter for alerts
+// Simple per-minute AI call limiter, error counter, and prompt TTL cache
 const aiCallTimestamps: number[] = [];
 const aiErrorTimestamps: number[] = [];
+const promptCache = new Map<'commentary' | 'ask', { prompt: string; expiresAt: number }>();
+const PROMPT_CACHE_TTL_MS = 30_000;
+
+export function invalidatePromptCache(kind?: 'commentary' | 'ask'): void {
+  if (kind) promptCache.delete(kind);
+  else promptCache.clear();
+}
 
 export async function getActivePrompt(kind: 'commentary' | 'ask'): Promise<string> {
+  const cached = promptCache.get(kind);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.prompt;
+  }
+
   try {
     const latest = await prisma.promptVersion.findFirst({
       where: { kind },
       orderBy: { version: 'desc' },
     });
-    if (latest?.prompt?.trim()) return latest.prompt.trim();
+    const resolved = latest?.prompt?.trim()
+      ? latest.prompt.trim()
+      : kind === 'commentary'
+        ? DEFAULT_COMMENTARY_PROMPT
+        : DEFAULT_ASK_PROMPT;
+    promptCache.set(kind, { prompt: resolved, expiresAt: Date.now() + PROMPT_CACHE_TTL_MS });
+    return resolved;
   } catch {
-    // ignore DB errors
+    if (cached) return cached.prompt;
+    return kind === 'commentary' ? DEFAULT_COMMENTARY_PROMPT : DEFAULT_ASK_PROMPT;
   }
-  return kind === 'commentary' ? DEFAULT_COMMENTARY_PROMPT : DEFAULT_ASK_PROMPT;
 }
 
 export function getAiCallsLastMinute(): number {
@@ -68,7 +86,8 @@ export async function callGroundedLlmDetailed(params: {
   aiCallTimestamps.push(Date.now());
   const provider = env.aiProvider === 'groq' ? 'groq' : aiSettings.provider || 'gemini';
   const model = env.aiModel || aiSettings.model || (provider === 'groq' ? 'llama-3.1-8b-instant' : 'gemini-2.0-flash');
-  const timeoutMs = params.timeoutMs ?? aiSettings.timeoutMs ?? 3000;
+  const rawTimeout = params.timeoutMs ?? aiSettings.timeoutMs ?? env.aiTimeoutMs;
+  const timeoutMs = Math.max(500, Math.min(15_000, Number.isFinite(rawTimeout) ? rawTimeout : env.aiTimeoutMs));
 
   const langHint =
     aiSettings.language === 'hinglish'

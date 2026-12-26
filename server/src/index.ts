@@ -16,8 +16,8 @@ async function main() {
   wsHub.attach(server);
   startAnnouncementScheduler();
 
-  server.listen(env.port, () => {
-    console.log(`[krikbuzz] HTTP + WS server listening on http://localhost:${env.port}`);
+  server.listen(env.port, '0.0.0.0', () => {
+    console.log(`[krikbuzz] HTTP + WS server listening on http://0.0.0.0:${env.port}`);
     console.log(`[krikbuzz] WebSocket endpoint: ws://localhost:${env.port}/ws?matchId=demo&since=0`);
     console.log(
       `[krikbuzz] AI mode: ${env.aiApiKey ? `${env.aiProvider} (enabled)` : 'deterministic template fallback (no API key)'}`

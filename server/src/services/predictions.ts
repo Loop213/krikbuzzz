@@ -1,5 +1,7 @@
 import { prisma } from '../db/prisma.js';
 import { getSetting } from './settings.js';
+import { retryTransientDbOp, sanitizeDbErrorMessage } from '../db/dbUtils.js';
+import { env } from '../config/env.js';
 
 export const PREDICTION_BUCKETS = ['0-5', '6-10', '11+'] as const;
 export type PredictionBucket = (typeof PREDICTION_BUCKETS)[number];
@@ -128,29 +130,60 @@ export async function scoreCompletedOver(params: {
   const results: Array<{ userId: string; bucket: string; pointsAwarded: number }> = [];
   const now = new Date();
 
-  await prisma.$transaction(async (tx) => {
-    for (const pred of pending) {
-      const bucket = isValidBucket(pred.bucket) ? pred.bucket : '0-5';
-      const points = calculatePredictionPoints(
-        bucket,
-        actualRuns,
-        settings.exactPoints,
-        settings.adjacentPoints
-      );
-      const updated = await tx.prediction.updateMany({
-        where: { id: pred.id, status: 'pending' },
-        data: {
-          status: 'scored',
-          actualRuns,
-          pointsAwarded: points,
-          scoredAt: now,
-        },
-      });
-      if (updated.count === 1) {
-        results.push({ userId: pred.userId, bucket: pred.bucket, pointsAwarded: points });
-      }
-    }
+  const prepared = pending.map((pred) => {
+    const bucket = isValidBucket(pred.bucket) ? pred.bucket : '0-5';
+    const points = calculatePredictionPoints(
+      bucket,
+      actualRuns,
+      settings.exactPoints,
+      settings.adjacentPoints
+    );
+    return { pred, points };
   });
+
+  // Batch array transaction sends all updates in a single atomic pipeline (no long-held interactive tx)
+  const { result: batchCounts } = await retryTransientDbOp(
+    async () =>
+      prisma.$transaction(
+        prepared.map(({ pred, points }) =>
+          prisma.prediction.updateMany({
+            where: { id: pred.id, status: 'pending' },
+            data: {
+              status: 'scored',
+              actualRuns,
+              pointsAwarded: points,
+              scoredAt: now,
+            },
+          })
+        )
+      ),
+    {
+      maxRetries: env.prismaMaxRetries,
+      onRetry: (attempt, err, delayMs) => {
+        console.warn(
+          JSON.stringify({
+            event: 'prediction_scoring_retry',
+            matchId,
+            over,
+            innings,
+            attempt,
+            delayMs,
+            error: sanitizeDbErrorMessage(err),
+          })
+        );
+      },
+    }
+  );
+
+  for (let i = 0; i < prepared.length; i++) {
+    if (batchCounts[i]?.count === 1) {
+      results.push({
+        userId: prepared[i].pred.userId,
+        bucket: prepared[i].pred.bucket,
+        pointsAwarded: prepared[i].points,
+      });
+    }
+  }
 
   return {
     scoredCount: results.length,

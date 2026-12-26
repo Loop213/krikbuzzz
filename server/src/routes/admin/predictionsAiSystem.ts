@@ -11,6 +11,7 @@ import {
   DEFAULT_ASK_PROMPT,
   DEFAULT_COMMENTARY_PROMPT,
   getActivePrompt,
+  invalidatePromptCache,
 } from '../../services/ai.js';
 import { wsHub } from '../../services/wsHub.js';
 import { matchSimulator } from '../../services/simulator.js';
@@ -299,6 +300,7 @@ adminPredictionsAiSystemRouter.patch(
         createdByEmail: req.user!.email,
       },
     });
+    invalidatePromptCache(parsed.kind);
 
     await recordAudit({
       actor: req.user!,
@@ -333,6 +335,7 @@ adminPredictionsAiSystemRouter.post(
         createdByEmail: req.user!.email,
       },
     });
+    invalidatePromptCache(oldVer.kind as 'commentary' | 'ask');
 
     await recordAudit({
       actor: req.user!,

@@ -98,13 +98,29 @@ export const DEFAULT_SETTINGS: {
 
 export type SettingKey = keyof typeof DEFAULT_SETTINGS;
 
+const SETTINGS_CACHE_TTL_MS = 15_000;
+const settingsCache = new Map<SettingKey, { value: unknown; expiresAt: number }>();
+
+export function clearSettingsCache(): void {
+  settingsCache.clear();
+}
+
 export async function getSetting<K extends SettingKey>(key: K): Promise<(typeof DEFAULT_SETTINGS)[K]> {
+  const cached = settingsCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { ...(cached.value as (typeof DEFAULT_SETTINGS)[K]) };
+  }
+
   try {
     const row = await prisma.appSetting.findUnique({ where: { key } });
-    if (!row) return { ...DEFAULT_SETTINGS[key] };
-    const parsed = JSON.parse(row.value) as Partial<(typeof DEFAULT_SETTINGS)[K]>;
-    return { ...DEFAULT_SETTINGS[key], ...parsed };
+    const value = row
+      ? { ...DEFAULT_SETTINGS[key], ...(JSON.parse(row.value) as Partial<(typeof DEFAULT_SETTINGS)[K]>) }
+      : { ...DEFAULT_SETTINGS[key] };
+    settingsCache.set(key, { value, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS });
+    return { ...value };
   } catch {
+    // Return stale cached value if available, otherwise defaults
+    if (cached) return { ...(cached.value as (typeof DEFAULT_SETTINGS)[K]) };
     return { ...DEFAULT_SETTINGS[key] };
   }
 }
@@ -120,5 +136,6 @@ export async function setSetting<K extends SettingKey>(
     update: { value: JSON.stringify(newValue) },
     create: { key, value: JSON.stringify(newValue) },
   });
+  settingsCache.set(key, { value: newValue, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS });
   return { oldValue, newValue };
 }

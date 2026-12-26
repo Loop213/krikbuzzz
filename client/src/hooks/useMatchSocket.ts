@@ -214,8 +214,8 @@ export function useMatchSocket(opts: UseMatchSocketOptions) {
       setStatus('reconnecting');
       const attempt = retryAttemptRef.current;
       retryAttemptRef.current += 1;
-      // Exponential backoff capped at 10s with small jitter
-      const delay = Math.min(10_000, 600 * Math.pow(1.6, attempt)) + Math.floor(Math.random() * 250);
+      // Fast reconnect with capped exponential backoff (350ms -> max 5s) + jitter
+      const delay = Math.min(5_000, 350 * Math.pow(1.5, attempt)) + Math.floor(Math.random() * 200);
       reconnectTimerRef.current = window.setTimeout(connect, delay);
     };
   }, [markSeqSeen]);

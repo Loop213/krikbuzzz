@@ -2,6 +2,9 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import { prisma } from '../db/prisma.js';
 import { getSetting } from './settings.js';
+import { apiCache } from './cache.js';
+
+const MAX_WS_BUFFERED_BYTES = 1_048_576; // 1 MB backpressure cap per slow client
 
 export type WsOutgoingMessage =
   | ({ type: 'ball'; seq: number } & Record<string, unknown>)
@@ -210,10 +213,13 @@ class MatchWsHub {
     });
 
     try {
-      const match = await prisma.match.findUnique({
-        where: { id: matchId },
-        select: { id: true },
-      });
+      // Cache match metadata briefly (2s) with single-flight coalescing to survive 100+ WS burst connects
+      const match = await apiCache.getOrSet(`match:${matchId}:wsmeta`, 2000, async () =>
+        prisma.match.findUnique({
+          where: { id: matchId },
+          select: { id: true, currentCycle: true },
+        })
+      );
 
       if (!match) {
         this.safeSend(ws, JSON.stringify({ type: 'error', error: `Match '${matchId}' not found` }));
@@ -244,35 +250,61 @@ class MatchWsHub {
         }
       }
 
-      // Last 50 approved, non-archived chat messages with reactions
-      const recentChat = await prisma.chatMessage.findMany({
-        where: { matchId, moderationStatus: 'approved', isArchived: false },
-        include: { reactions: true },
-        orderBy: { createdAt: 'desc' },
-        take: 50,
-      });
-
+      // Cache initial WS join bundle (chat history for current cycle, pinned, announcements) for 2s
+      // so 100 simultaneous connects execute only 1 DB load instead of 500 queries!
       if (ws.readyState === WebSocket.OPEN) {
-        const replyIds = recentChat.map((m) => m.replyToId).filter((x): x is string => Boolean(x));
-        const replies = replyIds.length
-          ? await prisma.chatMessage.findMany({
-              where: { id: { in: replyIds } },
-              select: { id: true, userName: true, text: true },
-            })
-          : [];
-        const replyMap = new Map(replies.map((r) => [r.id, { userName: r.userName, text: r.text }]));
+        const joinBundle = await apiCache.getOrSet(`match:${matchId}:chat:wsjoin:c${match.currentCycle}`, 2000, async () => {
+          const cycleFirstBall = await prisma.ball.findFirst({
+            where: { matchId, matchCycle: match.currentCycle },
+            orderBy: { seq: 'asc' },
+            select: { timestamp: true },
+          });
 
-        this.safeSend(
-          ws,
-          JSON.stringify({
-            type: 'chat_history',
-            matchId,
+          const [recentChat, pinned, activeAnns] = await Promise.all([
+            prisma.chatMessage.findMany({
+              where: {
+                matchId,
+                moderationStatus: 'approved',
+                isArchived: false,
+                OR: [
+                  { matchCycle: match.currentCycle },
+                  ...(cycleFirstBall
+                    ? [{ matchCycle: null, createdAt: { gte: cycleFirstBall.timestamp } }]
+                    : []),
+                ],
+              },
+              include: { reactions: true },
+              orderBy: { createdAt: 'desc' },
+              take: 50,
+            }),
+            prisma.chatMessage.findFirst({
+              where: { matchId, isPinned: true },
+              select: { id: true, userName: true, text: true },
+            }),
+            prisma.announcement.findMany({
+              where: { status: 'sent', expiresAt: { gt: new Date() } },
+              orderBy: { sentAt: 'desc' },
+              take: 3,
+            }),
+          ]);
+
+          const replyIds = recentChat.map((m) => m.replyToId).filter((x): x is string => Boolean(x));
+          const replies = replyIds.length
+            ? await prisma.chatMessage.findMany({
+                where: { id: { in: replyIds } },
+                select: { id: true, userName: true, text: true },
+              })
+            : [];
+          const replyMap = new Map(replies.map((r) => [r.id, { userName: r.userName, text: r.text }]));
+
+          return {
             messages: recentChat.reverse().map((m) => {
               const counts: Record<string, number> = {};
               for (const r of m.reactions) counts[r.emoji] = (counts[r.emoji] || 0) + 1;
               return {
                 id: m.id,
                 matchId: m.matchId,
+                matchCycle: m.matchCycle,
                 userId: m.userId,
                 userName: m.userName,
                 text: m.text,
@@ -284,46 +316,46 @@ class MatchWsHub {
                 createdAt: m.createdAt.toISOString(),
               };
             }),
-          })
-        );
-
-        const [pinned, activeAnns, maint, slowMode, flags] = await Promise.all([
-          prisma.chatMessage.findFirst({
-            where: { matchId, isPinned: true },
-            select: { id: true, userName: true, text: true },
-          }),
-          prisma.announcement.findMany({
-            where: { status: 'sent', expiresAt: { gt: new Date() } },
-            orderBy: { sentAt: 'desc' },
-            take: 3,
-          }),
-          getSetting('maintenance'),
-          getSetting('chat_slow_mode'),
-          getSetting('feature_flags'),
-        ]);
-
-        if (pinned) {
-          this.safeSend(ws, JSON.stringify({ type: 'chat_pinned', matchId, message: pinned }));
-        }
-
-        for (const a of activeAnns.reverse()) {
-          this.safeSend(
-            ws,
-            JSON.stringify({
-              type: 'announcement',
+            pinned,
+            activeAnns: activeAnns.reverse().map((a) => ({
               id: a.id,
               title: a.title,
               message: a.message,
               level: a.type,
               expiresAt: a.expiresAt.toISOString(),
+            })),
+          };
+        });
+
+        const [maint, slowMode, flags] = await Promise.all([
+          getSetting('maintenance'),
+          getSetting('chat_slow_mode'),
+          getSetting('feature_flags'),
+        ]);
+
+        if (ws.readyState === WebSocket.OPEN) {
+          this.safeSend(
+            ws,
+            JSON.stringify({
+              type: 'chat_history',
+              matchId,
+              messages: joinBundle.messages,
             })
           );
-        }
 
-        this.safeSend(ws, JSON.stringify({ type: 'maintenance', enabled: maint.enabled, message: maint.message }));
-        this.safeSend(ws, JSON.stringify({ type: 'slow_mode', matchId, seconds: slowMode.seconds }));
-        this.safeSend(ws, JSON.stringify({ type: 'feature_flags', flags: flags as unknown as Record<string, boolean> }));
-        this.safeSend(ws, JSON.stringify({ type: 'presence', matchId, onlineCount: this.getClientCount(matchId) }));
+          if (joinBundle.pinned) {
+            this.safeSend(ws, JSON.stringify({ type: 'chat_pinned', matchId, message: joinBundle.pinned }));
+          }
+
+          for (const a of joinBundle.activeAnns) {
+            this.safeSend(ws, JSON.stringify({ type: 'announcement', ...a }));
+          }
+
+          this.safeSend(ws, JSON.stringify({ type: 'maintenance', enabled: maint.enabled, message: maint.message }));
+          this.safeSend(ws, JSON.stringify({ type: 'slow_mode', matchId, seconds: slowMode.seconds }));
+          this.safeSend(ws, JSON.stringify({ type: 'feature_flags', flags: flags as unknown as Record<string, boolean> }));
+          this.safeSend(ws, JSON.stringify({ type: 'presence', matchId, onlineCount: this.getClientCount(matchId) }));
+        }
       }
 
       while (client.buffer.length > 0) {
@@ -446,15 +478,30 @@ class MatchWsHub {
     };
   }
 
-  broadcast(matchId: string, message: WsOutgoingMessage): void {
+  broadcast(matchId: string, message: WsOutgoingMessage): { sent: number; droppedSlow: number; fanoutMs: number } {
     const room = this.clientsByMatch.get(matchId);
-    if (!room || room.size === 0) return;
+    if (!room || room.size === 0) return { sent: 0, droppedSlow: 0, fanoutMs: 0 };
 
+    const t0 = Date.now();
     const serialized = JSON.stringify(message);
+    let sent = 0;
+    let droppedSlow = 0;
 
     for (const client of room) {
       if (client.ws.readyState !== WebSocket.OPEN) {
         this.removeClient(client);
+        continue;
+      }
+
+      // Backpressure guard: never let 1 stalled slow client block fan-out to healthy fans
+      if (client.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+        droppedSlow += 1;
+        this.removeClient(client);
+        try {
+          client.ws.close(1013, 'Slow consumer');
+        } catch {
+          // ignore
+        }
         continue;
       }
 
@@ -466,8 +513,10 @@ class MatchWsHub {
           client.lastSentSeq = message.seq;
         }
         this.safeSend(client.ws, serialized);
+        sent += 1;
       }
     }
+    return { sent, droppedSlow, fanoutMs: Date.now() - t0 };
   }
 
   broadcastAll(message: WsOutgoingMessage): number {
@@ -492,7 +541,19 @@ class MatchWsHub {
   }
 
   broadcastBall(matchId: string, ball: Parameters<MatchWsHub['formatBallMessage']>[0]): void {
-    this.broadcast(matchId, this.formatBallMessage(ball));
+    const stats = this.broadcast(matchId, this.formatBallMessage(ball));
+    if (stats.fanoutMs >= 50 || stats.droppedSlow > 0) {
+      console.log(
+        JSON.stringify({
+          event: 'ws_ball_fanout',
+          matchId,
+          seq: ball.seq,
+          sent: stats.sent,
+          droppedSlow: stats.droppedSlow,
+          fanoutMs: stats.fanoutMs,
+        })
+      );
+    }
   }
 
   getClientCount(matchId?: string): number {

@@ -114,6 +114,55 @@ dialog::backdrop {
   }
 }
 
+@keyframes float-reaction-burst {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.45) rotate(0deg);
+  }
+  14% {
+    opacity: 1;
+    transform: translate3d(var(--drift-x-mid, -8px), -26px, 0) scale(1.25) rotate(var(--tilt-a, -10deg));
+  }
+  55% {
+    opacity: 0.95;
+    transform: translate3d(var(--drift-x-end, 14px), -145px, 0) scale(1.05) rotate(var(--tilt-b, 12deg));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--drift-x-final, -6px), -245px, 0) scale(0.72) rotate(var(--tilt-a, -8deg));
+  }
+}
+
+@keyframes reaction-pill-pop {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.26);
+  }
+  70% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes reaction-badge-pop {
+  0% {
+    transform: scale(0.72);
+    opacity: 0.5;
+  }
+  55% {
+    transform: scale(1.16);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
 .animate-live-dot {
   animation: pulse-live 1.7s ease-in-out infinite;
 }
@@ -128,10 +177,31 @@ dialog::backdrop {
   animation: ball-highlight 1.2s ease-out;
 }
 
+.animate-float-reaction {
+  position: absolute;
+  bottom: 8px;
+  will-change: transform, opacity;
+  animation: float-reaction-burst var(--burst-dur, 1.35s) cubic-bezier(0.22, 0.9, 0.35, 1) forwards;
+}
+
+.animate-reaction-pop {
+  animation: reaction-pill-pop 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-reaction-badge {
+  animation: reaction-badge-pop 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-live-dot,
   .animate-score-pop,
-  .animate-ball-enter {
+  .animate-ball-enter,
+  .animate-float-reaction,
+  .animate-reaction-pop,
+  .animate-reaction-badge {
     animation: none;
+  }
+  .animate-float-reaction {
+    display: none;
   }
 }

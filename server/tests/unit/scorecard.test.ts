@@ -194,6 +194,22 @@ describe('scorecard unit tests', () => {
     expect(sb.runsNeeded).toBe(0);
   });
 
+  it('guarantees scoreboard totalWickets always equals dismissed batters even on duplicate race rows', () => {
+    const balls: BallRecord[] = [
+      makeBall({ seq: 1, batsman: 'A1', nonStriker: 'A2', wicket: true, wicketType: 'lbw', totalRuns: 0, totalWickets: 1 }),
+      // Simulated legacy race duplicate where A1 was recorded out again
+      makeBall({ seq: 2, batsman: 'A1', nonStriker: 'A2', wicket: true, wicketType: 'caught', totalRuns: 0, totalWickets: 1 }),
+      makeBall({ seq: 3, batsman: 'A2', nonStriker: 'A3', wicket: true, wicketType: 'bowled', totalRuns: 0, totalWickets: 2 }),
+      makeBall({ seq: 4, batsman: 'A4', nonStriker: 'A3', runs: 4, batRuns: 4, totalRuns: 4, totalWickets: 2 }),
+    ];
+
+    const sb = deriveScoreboard(META, balls);
+    const dismissedCount = sb.batsmen.filter((b) => b.isOut).length;
+    expect(sb.totalWickets).toBe(dismissedCount);
+    expect(sb.totalWickets).toBe(2);
+    expect(sb.totalRuns).toBe(4);
+  });
+
   it('generates template commentary without AI key for every outcome', () => {
     const c = buildTemplateCommentary({
       batsman: 'V. Kohli',

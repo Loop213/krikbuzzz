@@ -23,6 +23,7 @@ import { buildInningsHighlights, buildTemplateCommentary } from './commentary.js
 import { wsHub } from './wsHub.js';
 import { getLeaderboard, scoreCompletedOver } from './predictions.js';
 import { generateAiBallCommentary } from './ai.js';
+import { invalidateChatCache, invalidateLeaderboardCache, invalidateMatchCache } from './cache.js';
 
 export type OutcomeKind = 'dot' | '1' | '2' | '3' | '4' | '6' | 'wicket' | 'wide' | 'no-ball';
 
@@ -235,13 +236,14 @@ class MatchSimulator {
     return null;
   }
 
-  private async emitSystemMessage(matchId: string, text: string): Promise<void> {
+  private async emitSystemMessage(matchId: string, text: string, matchCycle: number): Promise<void> {
     try {
       const systemUserId = await this.getSystemUserId();
       if (!systemUserId) return;
       const saved = await prisma.chatMessage.create({
         data: {
           matchId,
+          matchCycle,
           userId: systemUserId,
           userName: 'Match Centre',
           text,
@@ -249,6 +251,7 @@ class MatchSimulator {
           moderationStatus: 'approved',
         },
       });
+      invalidateChatCache(matchId);
       wsHub.broadcast(matchId, {
         type: 'system',
         id: saved.id,
@@ -817,6 +820,7 @@ class MatchSimulator {
 
         const txDurationMs = Date.now() - txStart;
         handle.lastBallAt = savedBall.timestamp.toISOString();
+        invalidateMatchCache(matchId);
 
         // Broadcast ONLY after commit, with idempotent seq dedupe guard
         const broadcastStart = Date.now();
@@ -838,17 +842,20 @@ class MatchSimulator {
         if (savedBall.wicket) {
           void this.emitSystemMessage(
             matchId,
-            `WICKET! ${savedBall.batsman} is out (${savedBall.wicketType || 'out'}) off ${savedBall.bowler}. Score: ${savedBall.totalRuns}/${savedBall.totalWickets} (${savedBall.oversCompleted} ov).`
+            `WICKET! ${savedBall.batsman} is out (${savedBall.wicketType || 'out'}) off ${savedBall.bowler}. Score: ${savedBall.totalRuns}/${savedBall.totalWickets} (${savedBall.oversCompleted} ov).`,
+            savedBall.matchCycle
           );
         } else if (prevBatterRuns < 100 && nextBatterRuns >= 100) {
           void this.emitSystemMessage(
             matchId,
-            `CENTURY! ${savedBall.batsman} reaches 100 runs for ${savedBall.battingTeam}!`
+            `CENTURY! ${savedBall.batsman} reaches 100 runs for ${savedBall.battingTeam}!`,
+            savedBall.matchCycle
           );
         } else if (prevBatterRuns < 50 && nextBatterRuns >= 50) {
           void this.emitSystemMessage(
             matchId,
-            `FIFTY! ${savedBall.batsman} brings up a half-century (50+) for ${savedBall.battingTeam}!`
+            `FIFTY! ${savedBall.batsman} brings up a half-century (50+) for ${savedBall.battingTeam}!`,
+            savedBall.matchCycle
           );
         }
 
@@ -857,12 +864,14 @@ class MatchSimulator {
             matchId,
             savedBall.winner === 'Tie'
               ? `Match Result: Scores level — Match tied!`
-              : `Match Result: ${savedBall.winner} wins!`
+              : `Match Result: ${savedBall.winner} wins!`,
+            savedBall.matchCycle
           );
         } else if (savedBall.inningsEnded && savedBall.innings === 1) {
           void this.emitSystemMessage(
             matchId,
-            `Innings Break: ${savedBall.battingTeam} finish on ${savedBall.totalRuns}/${savedBall.totalWickets} (${savedBall.oversCompleted} ov). Target is ${savedBall.totalRuns + 1}.`
+            `Innings Break: ${savedBall.battingTeam} finish on ${savedBall.totalRuns}/${savedBall.totalWickets} (${savedBall.oversCompleted} ov). Target is ${savedBall.totalRuns + 1}.`,
+            savedBall.matchCycle
           );
         }
 
@@ -932,6 +941,7 @@ class MatchSimulator {
     try {
       const outcome = await scoreCompletedOver({ matchId, matchCycle, innings, over });
       if (outcome.scoredCount > 0) {
+        invalidateLeaderboardCache(matchId);
         const leaderboard = await getLeaderboard(matchId);
         wsHub.broadcast(matchId, {
           type: 'prediction_result',
@@ -950,7 +960,8 @@ class MatchSimulator {
         });
         void this.emitSystemMessage(
           matchId,
-          `Over ${over} (Inn ${innings}) settled: ${outcome.actualRuns} runs (bucket ${outcome.actualBucket}). ${outcome.scoredCount} prediction(s) scored.`
+          `Over ${over} (Inn ${innings}) settled: ${outcome.actualRuns} runs (bucket ${outcome.actualBucket}). ${outcome.scoredCount} prediction(s) scored.`,
+          matchCycle
         );
       }
     } catch (err) {

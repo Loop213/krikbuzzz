@@ -111,6 +111,7 @@ export interface ScoreboardView {
 export interface ChatMessage {
   id: string;
   matchId: string;
+  matchCycle?: number | null;
   userId: string;
   userName: string;
   text: string;

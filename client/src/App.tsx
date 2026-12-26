@@ -34,7 +34,8 @@ import type {
 
 const MATCH_ID = 'demo';
 const OFFLINE_CACHE_KEY = 'krikbuzz_offline_scoreboard_v1';
-const RESULT_BANNER_TTL_MS = 8000;
+const RESULT_BANNER_TTL_MS = 6000;
+const SCOREBOARD_MIN_REFRESH_MS = 10_000;
 
 function MatchCentre() {
   const { user } = useAuth();
@@ -79,8 +80,11 @@ function MatchCentre() {
   const [announcement, setAnnouncement] = useState('');
 
   const scoreboardRefreshTimerRef = useRef<number | null>(null);
+  const lastScoreboardFetchAtRef = useRef<number>(0);
+  const gapFillInFlightRef = useRef<boolean>(false);
   const resultClearTimerRef = useRef<number | null>(null);
   const latestSeqRef = useRef<number>(0);
+  const lastCycleRef = useRef<number>(0);
 
   const persistOfflineScoreboard = useCallback((sb: ScoreboardView) => {
     try {
@@ -91,6 +95,7 @@ function MatchCentre() {
   }, []);
 
   const refreshScoreboard = useCallback(async () => {
+    lastScoreboardFetchAtRef.current = Date.now();
     try {
       const sb = await api.getScoreboard(MATCH_ID);
       setScoreboard(sb);
@@ -101,12 +106,15 @@ function MatchCentre() {
     }
   }, [persistOfflineScoreboard]);
 
-  const scheduleScoreboardRefresh = useCallback(() => {
+  const scheduleScoreboardRefresh = useCallback((force = false) => {
+    const elapsed = Date.now() - lastScoreboardFetchAtRef.current;
+    // WebSocket delivers live balls directly; throttle REST /scoreboard refreshes to avoid 100-user bursts
+    if (!force && elapsed < SCOREBOARD_MIN_REFRESH_MS) return;
     if (scoreboardRefreshTimerRef.current) return;
     scoreboardRefreshTimerRef.current = window.setTimeout(() => {
       scoreboardRefreshTimerRef.current = null;
       void refreshScoreboard();
-    }, 180);
+    }, force ? 200 : 500);
   }, [refreshScoreboard]);
 
   const loadInitial = useCallback(async () => {
@@ -171,11 +179,16 @@ function MatchCentre() {
       .catch(() => {});
   }, [user]);
 
-  // Refresh user's predictions & clear stale result/summaries whenever matchCycle changes
+  // Refresh user's predictions & clear stale result/summaries/chat whenever matchCycle changes
   const activeCycle = scoreboard?.matchCycle;
   useEffect(() => {
     if (activeCycle === undefined) return;
+    const cycleChanged = lastCycleRef.current !== 0 && lastCycleRef.current !== activeCycle;
+    lastCycleRef.current = activeCycle;
     setLastResult((prev) => (prev && prev.matchCycle === activeCycle ? prev : null));
+    if (cycleChanged) {
+      setChatMessages((prev) => prev.filter((m) => m.matchCycle === activeCycle));
+    }
     if (user) {
       api
         .getMyPredictions(MATCH_ID)
@@ -193,6 +206,30 @@ function MatchCentre() {
 
   const handleBall = useCallback(
     (ball: BallMessage) => {
+      const prevSeq = latestSeqRef.current;
+      // Client gap-fill: if seq jumped ahead, immediately fetch missed balls so commentary never skips!
+      if (prevSeq > 0 && ball.seq > prevSeq + 1 && !gapFillInFlightRef.current) {
+        gapFillInFlightRef.current = true;
+        api
+          .getBalls(MATCH_ID, prevSeq)
+          .then((res) => {
+            if (!res.balls.length) return;
+            setBalls((prev) => {
+              const bySeq = new Map<number, BallMessage>();
+              for (const b of prev) bySeq.set(b.seq, b);
+              for (const b of res.balls) bySeq.set(b.seq, b);
+              const merged = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+              return merged.length > 150 ? merged.slice(merged.length - 150) : merged;
+            });
+            const maxFilled = res.balls[res.balls.length - 1].seq;
+            if (maxFilled > latestSeqRef.current) latestSeqRef.current = maxFilled;
+          })
+          .catch(() => {})
+          .finally(() => {
+            gapFillInFlightRef.current = false;
+          });
+      }
+
       if (ball.seq > latestSeqRef.current) {
         latestSeqRef.current = ball.seq;
       }
@@ -200,8 +237,17 @@ function MatchCentre() {
       setError('');
       setBalls((prev) => {
         if (prev.some((b) => b.seq === ball.seq)) return prev;
-        const next = [...prev, ball];
+        const next = [...prev, ball].sort((a, b) => a.seq - b.seq);
         return next.length > 150 ? next.slice(next.length - 150) : next;
+      });
+
+      // Auto-hide stale End-of-Over banner the moment play moves into the next over!
+      setLastResult((prev) => {
+        if (!prev) return null;
+        if (prev.matchCycle !== ball.matchCycle || prev.innings !== ball.innings || ball.over > prev.over) {
+          return null;
+        }
+        return prev;
       });
 
       setScoreboard((prev) => {
@@ -338,7 +384,12 @@ function MatchCentre() {
         );
       }
 
-      scheduleScoreboardRefresh();
+      const needsFullRefresh =
+        ball.wicket ||
+        ball.inningsEnded ||
+        ball.matchEnded ||
+        (ball.legalBall && ball.ballInOver === 6);
+      scheduleScoreboardRefresh(needsFullRefresh);
     },
     [persistOfflineScoreboard, scheduleScoreboardRefresh]
   );
@@ -454,8 +505,8 @@ function MatchCentre() {
     onFeatureFlags: (f) => setFeatureFlags((prev) => ({ ...prev, ...f })),
   });
 
-  // Safety fallback polling: if WebSocket is NOT live (e.g. corporate proxy or Vercel without VITE_WS_URL),
-  // keep balls, scoreboard, chat & leaderboard updating automatically every 2.5s until WS connects!
+  // Slow fallback polling: only runs when WebSocket is NOT live (e.g. proxy blocking WS),
+  // polling every 15s instead of 2.5s so 100 concurrent clients never storm the API.
   useEffect(() => {
     if (!wsReady || status === 'live') return;
 
@@ -483,7 +534,7 @@ function MatchCentre() {
 
     const timer = window.setInterval(() => {
       void poll();
-    }, 2500);
+    }, 15_000);
 
     return () => {
       cancelled = true;

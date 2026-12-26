@@ -149,6 +149,30 @@ describe('ask-the-match grounding & guardrails unit tests', () => {
     expect(buildDeterministicAnswer('What is the capital of France?', facts).answer).toBe(REFUSAL_MESSAGE);
   });
 
+  it('uses grammatically correct singular/plural forms (never "1 fours", "1 sixes", "1 wickets")', () => {
+    const facts = computeMatchFacts(META, BALLS);
+    const topRes = buildDeterministicAnswer('Who is the top scorer?', facts);
+    expect(topRes.answer).toContain('1 four');
+    expect(topRes.answer).not.toContain('1 fours');
+    expect(topRes.answer).toContain('1 six');
+    expect(topRes.answer).not.toContain('1 sixes');
+
+    const overRes = buildDeterministicAnswer('What happened in over 1?', facts);
+    expect(overRes.answer).toContain('1 wicket');
+    expect(overRes.answer).not.toContain('1 wickets');
+    expect(overRes.answer).toContain('1 four');
+    expect(overRes.answer).not.toContain('1 fours');
+    expect(overRes.answer).toContain('1 six');
+    expect(overRes.answer).not.toContain('1 sixes');
+
+    const foursRes = buildDeterministicAnswer('Most fours?', facts);
+    expect(foursRes.answer).toContain('1 four');
+    expect(foursRes.answer).not.toContain('1 fours');
+
+    const wcRes = buildDeterministicAnswer('Who will win the next World Cup?', facts);
+    expect(wcRes.refused).toBe(true);
+  });
+
   it('refuses when no balls exist yet', () => {
     const facts = computeMatchFacts(META, []);
     const res = buildDeterministicAnswer('Who is the top scorer?', facts);

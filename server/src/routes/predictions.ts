@@ -6,6 +6,7 @@ import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { getLeaderboard, isValidBucket } from '../services/predictions.js';
 import { getSetting } from '../services/settings.js';
 import { raiseSuspiciousFlag } from '../services/audit.js';
+import { apiCache } from '../services/cache.js';
 
 export const predictionsRouter = Router();
 
@@ -181,15 +182,18 @@ predictionsRouter.get(
   '/matches/:id/leaderboard',
   asyncHandler(async (req, res) => {
     const matchId = String(req.params.id);
-    const match = await prisma.match.findUnique({
-      where: { id: matchId },
-      select: { id: true },
+    const leaderboard = await apiCache.getOrSet(`match:${matchId}:leaderboard`, 2000, async () => {
+      const match = await prisma.match.findUnique({
+        where: { id: matchId },
+        select: { id: true },
+      });
+      if (!match) return null;
+      return getLeaderboard(matchId);
     });
-    if (!match) {
+    if (!leaderboard) {
       throw new AppError(404, `Match '${matchId}' not found`, 'MATCH_NOT_FOUND');
     }
 
-    const leaderboard = await getLeaderboard(matchId);
     res.json(leaderboard);
   })
 );

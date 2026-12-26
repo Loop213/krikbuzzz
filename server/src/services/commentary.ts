@@ -51,6 +51,10 @@ export function buildTemplateCommentary(ball: {
   return base;
 }
 
+export function plural(n: number, singular: string, pluralForm = `${singular}s`): string {
+  return `${n} ${n === 1 ? singular : pluralForm}`;
+}
+
 export function buildInningsHighlights(
   inningsBalls: BallRecord[],
   battingTeam: string,
@@ -94,12 +98,12 @@ export function buildInningsHighlights(
   )[0];
 
   const highlights: string[] = [
-    `${battingTeam} posted ${totalRuns}/${totalWickets} in ${oversCompleted} overs (${totalFours} fours, ${totalSixes} sixes).`,
+    `${battingTeam} posted ${totalRuns}/${totalWickets} in ${oversCompleted} overs (${plural(totalFours, 'four')}, ${plural(totalSixes, 'six', 'sixes')}).`,
   ];
 
   if (topBatter) {
     highlights.push(
-      `Top scorer: ${topBatter[0]} with ${topBatter[1].runs} runs off ${topBatter[1].balls} balls.`
+      `Top scorer: ${topBatter[0]} with ${plural(topBatter[1].runs, 'run')} off ${plural(topBatter[1].balls, 'ball')}.`
     );
   }
 

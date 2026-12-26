@@ -8,6 +8,7 @@ import { wsHub } from '../services/wsHub.js';
 import { getSetting } from '../services/settings.js';
 import { raiseAdminAlert, raiseSuspiciousFlag } from '../services/audit.js';
 import { getLeaderboard } from '../services/predictions.js';
+import { apiCache, invalidateChatCache } from '../services/cache.js';
 
 export const chatRouter = Router();
 
@@ -36,75 +37,121 @@ async function computeUserBadge(matchId: string, userId: string, role: string): 
   return null;
 }
 
-// GET /api/matches/:id/chat?before=<id>&limit=
+// GET /api/matches/:id/chat?before=<id>&limit=&cycle=<n>&includeOldCycles=true
 chatRouter.get(
   '/matches/:id/chat',
   asyncHandler(async (req, res) => {
     const matchId = String(req.params.id);
-    const match = await prisma.match.findUnique({ where: { id: matchId }, select: { id: true } });
-    if (!match) throw new AppError(404, `Match '${matchId}' not found`, 'MATCH_NOT_FOUND');
-
     const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || '50'), 10) || 50));
     const beforeId = req.query.before ? String(req.query.before) : null;
-    let beforeDate: Date | null = null;
-    if (beforeId) {
-      const refMsg = await prisma.chatMessage.findUnique({
-        where: { id: beforeId },
-        select: { createdAt: true },
+    const includeOldCycles = String(req.query.includeOldCycles || '').toLowerCase() === 'true';
+    const rawCycle = req.query.cycle !== undefined ? Number.parseInt(String(req.query.cycle), 10) : null;
+
+    const loadChat = async () => {
+      const match = await prisma.match.findUnique({
+        where: { id: matchId },
+        select: { id: true, currentCycle: true },
       });
-      if (refMsg) beforeDate = refMsg.createdAt;
+      if (!match) return null;
+
+      const targetCycle =
+        rawCycle !== null && Number.isFinite(rawCycle) && rawCycle > 0 ? rawCycle : match.currentCycle;
+
+      let beforeDate: Date | null = null;
+      if (beforeId) {
+        const refMsg = await prisma.chatMessage.findUnique({
+          where: { id: beforeId },
+          select: { createdAt: true },
+        });
+        if (refMsg) beforeDate = refMsg.createdAt;
+      }
+
+      const cycleFirstBall =
+        !includeOldCycles
+          ? await prisma.ball.findFirst({
+              where: { matchId, matchCycle: targetCycle },
+              orderBy: { seq: 'asc' },
+              select: { timestamp: true },
+            })
+          : null;
+
+      const [messages, pinned, slowMode] = await Promise.all([
+        prisma.chatMessage.findMany({
+          where: {
+            matchId,
+            moderationStatus: 'approved',
+            isArchived: false,
+            ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}),
+            ...(!includeOldCycles
+              ? {
+                  OR: [
+                    { matchCycle: targetCycle },
+                    ...(cycleFirstBall
+                      ? [{ matchCycle: null, createdAt: { gte: cycleFirstBall.timestamp } }]
+                      : []),
+                  ],
+                }
+              : {}),
+          },
+          include: { reactions: true },
+          orderBy: { createdAt: 'desc' },
+          take: limit,
+        }),
+        prisma.chatMessage.findFirst({
+          where: { matchId, isPinned: true },
+          select: { id: true, userName: true, text: true },
+        }),
+        getSetting('chat_slow_mode'),
+      ]);
+
+      const replyIds = messages.map((m) => m.replyToId).filter((x): x is string => Boolean(x));
+      const replies = replyIds.length
+        ? await prisma.chatMessage.findMany({
+            where: { id: { in: replyIds } },
+            select: { id: true, userName: true, text: true },
+          })
+        : [];
+      const replyMap = new Map(replies.map((r) => [r.id, { userName: r.userName, text: r.text }]));
+
+      return {
+        matchCycle: targetCycle,
+        messages: messages.reverse().map((m) => {
+          const counts: Record<string, number> = {};
+          for (const r of m.reactions) counts[r.emoji] = (counts[r.emoji] || 0) + 1;
+          return {
+            id: m.id,
+            matchId: m.matchId,
+            matchCycle: m.matchCycle,
+            userId: m.userId,
+            userName: m.userName,
+            text: m.text,
+            replyToId: m.replyToId,
+            replyToPreview: m.replyToId ? replyMap.get(m.replyToId) || null : null,
+            badge: m.badge,
+            isSystem: m.isSystem,
+            reactions: counts,
+            createdAt: m.createdAt.toISOString(),
+          };
+        }),
+        pinned,
+        slowModeSeconds: slowMode.seconds,
+        onlineCount: wsHub.getClientCount(matchId),
+        hasMore: messages.length === limit,
+      };
+    };
+
+    const result =
+      !beforeId && !includeOldCycles && rawCycle === null && limit === 50
+        ? await apiCache.getOrSet(`match:${matchId}:chat:latest`, 1500, loadChat)
+        : await loadChat();
+
+    if (!result) {
+      throw new AppError(404, `Match '${matchId}' not found`, 'MATCH_NOT_FOUND');
     }
 
-    const [messages, pinned, slowMode] = await Promise.all([
-      prisma.chatMessage.findMany({
-        where: {
-          matchId,
-          moderationStatus: 'approved',
-          isArchived: false,
-          ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}),
-        },
-        include: { reactions: true },
-        orderBy: { createdAt: 'desc' },
-        take: limit,
-      }),
-      prisma.chatMessage.findFirst({
-        where: { matchId, isPinned: true },
-        select: { id: true, userName: true, text: true },
-      }),
-      getSetting('chat_slow_mode'),
-    ]);
-
-    const replyIds = messages.map((m) => m.replyToId).filter((x): x is string => Boolean(x));
-    const replies = replyIds.length
-      ? await prisma.chatMessage.findMany({
-          where: { id: { in: replyIds } },
-          select: { id: true, userName: true, text: true },
-        })
-      : [];
-    const replyMap = new Map(replies.map((r) => [r.id, { userName: r.userName, text: r.text }]));
-
     res.json({
-      messages: messages.reverse().map((m) => {
-        const counts: Record<string, number> = {};
-        for (const r of m.reactions) counts[r.emoji] = (counts[r.emoji] || 0) + 1;
-        return {
-          id: m.id,
-          matchId: m.matchId,
-          userId: m.userId,
-          userName: m.userName,
-          text: m.text,
-          replyToId: m.replyToId,
-          replyToPreview: m.replyToId ? replyMap.get(m.replyToId) || null : null,
-          badge: m.badge,
-          isSystem: m.isSystem,
-          reactions: counts,
-          createdAt: m.createdAt.toISOString(),
-        };
-      }),
-      pinned,
-      slowModeSeconds: slowMode.seconds,
+      ...result,
       onlineCount: wsHub.getClientCount(matchId),
-      hasMore: messages.length === limit,
     });
   })
 );
@@ -127,7 +174,10 @@ chatRouter.post(
       throw new AppError(503, 'Fan chat is currently disabled by an admin.', 'FEATURE_DISABLED');
     }
 
-    const match = await prisma.match.findUnique({ where: { id: matchId }, select: { id: true } });
+    const match = await prisma.match.findUnique({
+      where: { id: matchId },
+      select: { id: true, currentCycle: true },
+    });
     if (!match) throw new AppError(404, `Match '${matchId}' not found`, 'MATCH_NOT_FOUND');
 
     const parsed = chatBodySchema.parse(req.body);
@@ -220,6 +270,7 @@ chatRouter.post(
     const saved = await prisma.chatMessage.create({
       data: {
         matchId,
+        matchCycle: match.currentCycle,
         userId: req.user!.id,
         userName: req.user!.name,
         text: parsed.text,
@@ -228,11 +279,13 @@ chatRouter.post(
         moderationStatus: 'approved',
       },
     });
+    invalidateChatCache(matchId);
 
     const payload = {
       type: 'chat' as const,
       id: saved.id,
       matchId: saved.matchId,
+      matchCycle: saved.matchCycle,
       userId: saved.userId,
       userName: saved.userName,
       text: saved.text,
@@ -297,6 +350,7 @@ chatRouter.post(
       userId: req.user!.id,
       action,
     });
+    invalidateChatCache(matchId);
 
     res.json({ ok: true, action, counts });
   })

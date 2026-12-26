@@ -150,6 +150,7 @@ model Prediction {
 model ChatMessage {
   id               String         @id @default(cuid())
   matchId          String
+  matchCycle       Int?           @map("match_cycle")
   userId           String
   userName         String
   text             String
@@ -166,6 +167,7 @@ model ChatMessage {
   reactions        ChatReaction[]
 
   @@index([matchId, createdAt])
+  @@index([matchId, matchCycle, createdAt])
   @@index([matchId, moderationStatus, isArchived, createdAt])
 }
 

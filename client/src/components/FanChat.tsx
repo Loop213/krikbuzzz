@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
@@ -45,6 +46,25 @@ interface FanChatProps {
 }
 
 const REACTION_EMOJIS = ['❤️', '🔥', '👏', '😮'] as const;
+const REACTION_RING_CLS: Record<(typeof REACTION_EMOJIS)[number], string> = {
+  '❤️': 'border-rose-400/80 shadow-[0_0_12px_rgba(251,113,133,0.45)]',
+  '🔥': 'border-amber-400/80 shadow-[0_0_12px_rgba(251,191,36,0.45)]',
+  '👏': 'border-emerald-400/80 shadow-[0_0_12px_rgba(52,211,153,0.45)]',
+  '😮': 'border-sky-400/80 shadow-[0_0_12px_rgba(56,189,248,0.45)]',
+};
+
+interface FloatingParticle {
+  id: number;
+  emoji: string;
+  leftPct: number;
+  sizePx: number;
+  durationMs: number;
+  driftMid: number;
+  driftEnd: number;
+  driftFinal: number;
+  tiltA: number;
+  tiltB: number;
+}
 const PICKER_EMOJIS = ['😀', '😂', '🔥', '👏', '❤️', '😮', '🏏', '💯', '🙌', '😢', '🎉', '💪'];
 const BLOCKED_USERS_KEY = 'krikbuzz_blocked_users_v1';
 const MAX_CHAT_LEN = 300;
@@ -180,6 +200,68 @@ export function FanChat({
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOpts, setPollOpts] = useState<string[]>(['', '']);
   const [pollBusy, setPollBusy] = useState(false);
+
+  const [particles, setParticles] = useState<FloatingParticle[]>([]);
+  const [activeMomentPop, setActiveMomentPop] = useState<Record<string, number>>({});
+  const particleIdRef = useRef(0);
+  const prevMomentCountsRef = useRef<Record<string, number>>(momentCounts);
+  const particleTimersRef = useRef<number[]>([]);
+
+  const spawnBurst = useCallback((emoji: string, count = 3) => {
+    const newItems: FloatingParticle[] = [];
+    for (let i = 0; i < count; i++) {
+      particleIdRef.current += 1;
+      const id = particleIdRef.current;
+      const durationMs = 1150 + Math.floor(Math.random() * 450);
+      newItems.push({
+        id,
+        emoji,
+        leftPct: 18 + Math.random() * 68,
+        sizePx: 20 + Math.floor(Math.random() * 14),
+        durationMs,
+        driftMid: Math.round((Math.random() - 0.5) * 28),
+        driftEnd: Math.round((Math.random() - 0.5) * 44),
+        driftFinal: Math.round((Math.random() - 0.5) * 52),
+        tiltA: Math.round((Math.random() - 0.5) * 24),
+        tiltB: Math.round((Math.random() - 0.5) * 28),
+      });
+
+      const t = window.setTimeout(() => {
+        setParticles((prev) => prev.filter((p) => p.id !== id));
+      }, durationMs + 80);
+      particleTimersRef.current.push(t);
+    }
+
+    setParticles((prev) => {
+      const merged = [...prev, ...newItems];
+      return merged.length > 24 ? merged.slice(merged.length - 24) : merged;
+    });
+    setActiveMomentPop((prev) => ({ ...prev, [emoji]: (prev[emoji] || 0) + 1 }));
+  }, []);
+
+  useEffect(() => {
+    const prev = prevMomentCountsRef.current;
+    for (const em of REACTION_EMOJIS) {
+      const prevVal = prev[em] || 0;
+      const nextVal = momentCounts[em] || 0;
+      if (nextVal > prevVal) {
+        spawnBurst(em, Math.min(3, Math.max(1, nextVal - prevVal)));
+      }
+    }
+    prevMomentCountsRef.current = momentCounts;
+  }, [momentCounts, spawnBurst]);
+
+  useEffect(() => {
+    return () => {
+      for (const t of particleTimersRef.current) window.clearTimeout(t);
+      particleTimersRef.current = [];
+    };
+  }, []);
+
+  const handleMomentClick = (em: (typeof REACTION_EMOJIS)[number]) => {
+    spawnBurst(em, 4);
+    onMomentReaction?.(em);
+  };
 
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const prevLenRef = useRef(messages.length);
@@ -351,6 +433,7 @@ export function FanChat({
     }
     try {
       await api.reactChat(matchId, messageId, emoji);
+      spawnBurst(emoji, 2);
     } catch {
       setError('Could not update reaction.');
     }
@@ -478,19 +561,25 @@ export function FanChat({
           Moments
         </span>
         <div className="flex items-center gap-1.5">
-          {REACTION_EMOJIS.map((em) => (
-            <button
-              key={em}
-              type="button"
-              onClick={() => onMomentReaction?.(em)}
-              className="inline-flex items-center gap-1 rounded-full border border-[#244335] bg-[#0d1c16] px-2 py-0.5 text-xs text-slate-200 transition hover:scale-105 hover:border-emerald-400 active:scale-95"
-            >
-              <span>{em}</span>
-              <span className="text-[10px] font-bold tabular-nums text-emerald-300">
-                {momentCounts[em] || 0}
-              </span>
-            </button>
-          ))}
+          {REACTION_EMOJIS.map((em) => {
+            const popKey = activeMomentPop[em] || 0;
+            return (
+              <button
+                key={`${em}-${popKey}`}
+                type="button"
+                onClick={() => handleMomentClick(em)}
+                aria-label={`Send ${em} reaction burst`}
+                className={`inline-flex items-center gap-1 rounded-full border bg-[#0d1c16] px-2 py-0.5 text-xs text-slate-200 transition hover:scale-105 hover:border-emerald-400 active:scale-90 ${
+                  popKey > 0 ? `animate-reaction-pop ${REACTION_RING_CLS[em]}` : 'border-[#244335]'
+                }`}
+              >
+                <span>{em}</span>
+                <span className="text-[10px] font-bold tabular-nums text-emerald-300">
+                  {momentCounts[em] || 0}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -626,8 +715,31 @@ export function FanChat({
         </div>
       )}
 
-      {/* Scrollable chat feed */}
+      {/* Scrollable chat feed + floating emoji burst overlay */}
       <div className="relative">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-xl"
+        >
+          {particles.map((p) => {
+            const style = {
+              left: `${p.leftPct}%`,
+              fontSize: `${p.sizePx}px`,
+              '--burst-dur': `${p.durationMs}ms`,
+              '--drift-x-mid': `${p.driftMid}px`,
+              '--drift-x-end': `${p.driftEnd}px`,
+              '--drift-x-final': `${p.driftFinal}px`,
+              '--tilt-a': `${p.tiltA}deg`,
+              '--tilt-b': `${p.tiltB}deg`,
+            } as CSSProperties;
+            return (
+              <span key={p.id} style={style} className="animate-float-reaction select-none drop-shadow-md">
+                {p.emoji}
+              </span>
+            );
+          })}
+        </div>
+
         <div
           ref={listContainerRef}
           onScroll={handleScroll}
@@ -705,10 +817,10 @@ export function FanChat({
                         <div className="mt-1.5 flex flex-wrap gap-1">
                           {reactionsEntries.map(([em, count]) => (
                             <button
-                              key={em}
+                              key={`${em}-${count}`}
                               type="button"
                               onClick={() => void handleReact(m.id, em)}
-                              className="inline-flex items-center gap-0.5 rounded-full border border-emerald-500/35 bg-black/30 px-1.5 py-0.5 text-[10px] text-white hover:border-emerald-400"
+                              className="animate-reaction-badge inline-flex items-center gap-0.5 rounded-full border border-emerald-500/35 bg-black/30 px-1.5 py-0.5 text-[10px] text-white transition hover:scale-105 hover:border-emerald-400 active:scale-90"
                             >
                               <span>{em}</span>
                               <span className="tabular-nums">{count}</span>

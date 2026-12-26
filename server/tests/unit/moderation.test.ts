@@ -9,11 +9,14 @@ describe('moderation & rate limit unit tests', () => {
     expect(checkBlocklist('f*ck this bowler').flagged).toBe(true);
   });
 
-  it('allows normal cricket banter', () => {
+  it('allows normal cricket banter including Hinglish fan messages', () => {
     expect(checkBlocklist('What a massive SIX by Kohli!').flagged).toBe(false);
     expect(checkBlocklist('Bumrah is bowling absolute fire today').flagged).toBe(false);
     expect(checkBlocklist('Prediction locked: 11+ runs this over!').flagged).toBe(false);
     expect(checkBlocklist('Tough over for the bowler, got smashed').flagged).toBe(false);
+    expect(checkBlocklist('Kya shot maara bhai!').flagged).toBe(false);
+    expect(checkBlocklist('Sharma ji OP batting kar rahe hain').flagged).toBe(false);
+    expect(checkBlocklist('Agla over 15+ pakka, full confidence').flagged).toBe(false);
   });
 
   it('enforces max 5 messages per 10 seconds per user', () => {

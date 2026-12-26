@@ -314,13 +314,45 @@ export function computeInningsState(
   const overRuns: Record<number, number> = {};
   const overLegalBalls: Record<number, number> = {};
 
+  const pickNextBatter = (excludeA: string, excludeB: string): string => {
+    while (nextBatterIndex < battingPlayers.length) {
+      const candidate = battingPlayers[nextBatterIndex];
+      nextBatterIndex += 1;
+      const stats = batsmenMap.get(candidate);
+      if (!stats?.isOut && candidate !== excludeA && candidate !== excludeB) {
+        return candidate;
+      }
+    }
+    // Fallback scan across full lineup to guarantee we never reuse a dismissed batter
+    const fallback = battingPlayers.find((name) => {
+      const stats = batsmenMap.get(name);
+      return !stats?.isOut && name !== excludeA && name !== excludeB;
+    });
+    return fallback || excludeA;
+  };
+
+  const dismissedSet = new Set<string>();
+
   for (const ball of ordered) {
-    striker = ball.batsman;
-    nonStriker = ball.nonStriker;
+    // Only trust ball.batsman if not already dismissed (protects against duplicate race rows)
+    const incomingBatter = ball.batsman;
+    const batterAlreadyOut = dismissedSet.has(incomingBatter);
+    if (!batterAlreadyOut) {
+      striker = incomingBatter;
+    } else if (dismissedSet.has(striker)) {
+      striker = pickNextBatter(nonStriker, incomingBatter);
+    }
+
+    if (!dismissedSet.has(ball.nonStriker) && ball.nonStriker !== striker) {
+      nonStriker = ball.nonStriker;
+    } else if (nonStriker === striker || dismissedSet.has(nonStriker)) {
+      nonStriker = pickNextBatter(striker, incomingBatter);
+    }
+
     activeBowler = ball.bowler;
 
-    const bat = ensureBatsman(ball.batsman);
-    ensureBatsman(ball.nonStriker);
+    const bat = ensureBatsman(striker);
+    ensureBatsman(nonStriker);
     const bowl = ensureBowler(ball.bowler);
 
     const isWide = ball.extraType === 'wide';
@@ -354,20 +386,20 @@ export function computeInningsState(
       partnershipBalls += 1;
     }
 
-    if (ball.wicket) {
-      totalWickets += 1;
+    if (ball.wicket && !batterAlreadyOut) {
+      dismissedSet.add(striker);
+      totalWickets = dismissedSet.size;
       bat.isOut = true;
       bat.dismissal = `${ball.wicketType || 'out'} b ${ball.bowler}`;
       bowl.wickets += 1;
       partnershipRuns = 0;
       partnershipBalls = 0;
 
-      if (totalWickets < 10 && nextBatterIndex < battingPlayers.length) {
-        striker = battingPlayers[nextBatterIndex];
-        nextBatterIndex += 1;
+      if (totalWickets < 10) {
+        striker = pickNextBatter(nonStriker, striker);
         ensureBatsman(striker);
       }
-    } else {
+    } else if (!ball.wicket) {
       // Rotate strike on odd bat runs (1 or 3)
       if (batRuns % 2 === 1) {
         const tmp = striker;

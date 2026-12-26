@@ -1,5 +1,6 @@
 import { deriveScoreboard, type BallRecord, type MatchMeta, type ScoreboardView } from './scorecard.js';
 import { callGroundedLlm } from './ai.js';
+import { plural } from './commentary.js';
 
 export type AskLanguage = 'english' | 'hinglish' | 'hindi';
 
@@ -333,8 +334,8 @@ export function buildDeterministicAnswer(
     }
     return {
       answer: wrapLang(
-        `In over ${ovNum}: ${st.runs} runs, ${st.wickets} wicket${st.wickets === 1 ? '' : 's'}, ${st.fours} four${st.fours === 1 ? '' : 's'}, and ${st.sixes} six${st.sixes === 1 ? '' : 'es'}.`,
-        `Over ${ovNum} me ${st.runs} runs, ${st.wickets} wickets, ${st.fours} fours aur ${st.sixes} sixes aaye.`,
+        `In over ${ovNum}: ${plural(st.runs, 'run')}, ${plural(st.wickets, 'wicket')}, ${plural(st.fours, 'four')}, and ${plural(st.sixes, 'six', 'sixes')}.`,
+        `Over ${ovNum} me ${plural(st.runs, 'run')}, ${plural(st.wickets, 'wicket')}, ${plural(st.fours, 'four')} aur ${plural(st.sixes, 'six', 'sixes')} aaye.`,
         `ओवर ${ovNum} में ${st.runs} रन, ${st.wickets} विकेट, ${st.fours} चौके और ${st.sixes} छक्के लगे।`,
         language
       ),
@@ -343,8 +344,8 @@ export function buildDeterministicAnswer(
       intent: 'over_summary',
       card: {
         title: `Over ${ovNum} Summary`,
-        bigStat: `${st.runs} runs`,
-        subtitle: `${st.wickets} W · ${st.fours} fours · ${st.sixes} sixes`,
+        bigStat: plural(st.runs, 'run'),
+        subtitle: `${st.wickets} W · ${plural(st.fours, 'four')} · ${plural(st.sixes, 'six', 'sixes')}`,
       },
       followUps: ['Biggest over?', 'Last 5 overs runs?'],
       scope,
@@ -378,8 +379,8 @@ export function buildDeterministicAnswer(
     const maxR = Math.max(1, top3[0]?.runs || 1);
     return {
       answer: wrapLang(
-        `The top scorer in the current innings (${sb.battingTeam}) is ${top.name} with ${top.runs} runs off ${top.balls} balls (${top.fours} fours, ${top.sixes} sixes).`,
-        `${sb.battingTeam} ke top scorer ${top.name} hain: ${top.runs} runs (${top.balls} balls, ${top.fours} fours, ${top.sixes} sixes).`,
+        `The top scorer in the current innings (${sb.battingTeam}) is ${top.name} with ${plural(top.runs, 'run')} off ${plural(top.balls, 'ball')} (${plural(top.fours, 'four')}, ${plural(top.sixes, 'six', 'sixes')}).`,
+        `${sb.battingTeam} ke top scorer ${top.name} hain: ${plural(top.runs, 'run')} (${plural(top.balls, 'ball')}, ${plural(top.fours, 'four')}, ${plural(top.sixes, 'six', 'sixes')}).`,
         `${sb.battingTeam} के टॉप स्कोरर ${top.name} हैं: ${top.runs} रन (${top.balls} गेंदें, ${top.fours} चौके, ${top.sixes} छक्के)।`,
         language
       ),
@@ -389,7 +390,7 @@ export function buildDeterministicAnswer(
       card: {
         title: 'Top Scorer',
         bigStat: `${top.runs} (${top.balls})`,
-        subtitle: `${top.name} · ${top.fours} fours · ${top.sixes} sixes · SR ${top.strikeRate.toFixed(1)}`,
+        subtitle: `${top.name} · ${plural(top.fours, 'four')} · ${plural(top.sixes, 'six', 'sixes')} · SR ${top.strikeRate.toFixed(1)}`,
         bars: top3.map((b) => ({ label: b.name, value: b.runs, max: maxR, suffix: ' r' })),
       },
       followUps: ['Second top scorer?', 'Most sixes?', 'Best bowler?'],
@@ -451,14 +452,14 @@ export function buildDeterministicAnswer(
       .slice(-8)
       .map(([ov, s]) => ({ label: `O${ov}`, value: s.runs, max: Math.max(1, facts.biggestOver!.runs), suffix: ' r' }));
     return {
-      answer: `Biggest over so far is Over ${facts.biggestOver.over} with ${facts.biggestOver.runs} runs (${facts.biggestOver.wickets} wicket${facts.biggestOver.wickets === 1 ? '' : 's'}).`,
+      answer: `Biggest over so far is Over ${facts.biggestOver.over} with ${plural(facts.biggestOver.runs, 'run')} (${plural(facts.biggestOver.wickets, 'wicket')}).`,
       grounded: true,
       refused: false,
       intent: 'biggest_over',
       card: {
         title: 'Biggest Over',
-        bigStat: `${facts.biggestOver.runs} runs`,
-        subtitle: `Over ${facts.biggestOver.over} · ${facts.biggestOver.wickets} wickets`,
+        bigStat: plural(facts.biggestOver.runs, 'run'),
+        subtitle: `Over ${facts.biggestOver.over} · ${plural(facts.biggestOver.wickets, 'wicket')}`,
         bars: overBars,
       },
       followUps: ['Last 5 overs runs?', 'Most sixes?'],
@@ -573,31 +574,31 @@ export function buildDeterministicAnswer(
   }
 
   // Most sixes / fours
-  if (/\b(most six|most 6s|biggest hitter|maximum sixes|sabse zyada six|jyada chakka)\b/i.test(q)) {
+  if (/\b(most six(?:es)?|most 6s|biggest hitter|maximum sixes|sabse zyada six|jyada chakka)\b/i.test(q)) {
     if (!facts.mostSixes) {
       return { answer: 'No sixes have been hit in the current innings yet.', grounded: true, refused: false, intent: 'most_sixes', scope };
     }
     return {
-      answer: `${facts.mostSixes.name} has hit the most sixes with ${facts.mostSixes.sixes}. Overall, ${facts.totalSixes} sixes have been hit so far.`,
+      answer: `${facts.mostSixes.name} has hit the most sixes with ${plural(facts.mostSixes.sixes, 'six', 'sixes')}. Overall, ${plural(facts.totalSixes, 'six', 'sixes')} ${facts.totalSixes === 1 ? 'has' : 'have'} been hit so far.`,
       grounded: true,
       refused: false,
       intent: 'most_sixes',
-      card: { title: 'Most Sixes', bigStat: `${facts.mostSixes.sixes} sixes`, subtitle: `${facts.mostSixes.name} · Team total: ${facts.totalSixes}` },
+      card: { title: 'Most Sixes', bigStat: plural(facts.mostSixes.sixes, 'six', 'sixes'), subtitle: `${facts.mostSixes.name} · Team total: ${facts.totalSixes}` },
       followUps: ['Most fours?', 'Top scorer?'],
       scope,
     };
   }
 
-  if (/\b(most four|most 4s|boundaries|sabse zyada four|jyada chauka)\b/i.test(q)) {
+  if (/\b(most fours?|most 4s|boundaries|sabse zyada four|jyada chauka)\b/i.test(q)) {
     if (!facts.mostFours) {
-      return { answer: `So far there have been ${facts.totalFours} fours and ${facts.totalSixes} sixes in this innings.`, grounded: true, refused: false, intent: 'most_fours', scope };
+      return { answer: `So far there have been ${plural(facts.totalFours, 'four')} and ${plural(facts.totalSixes, 'six', 'sixes')} in this innings.`, grounded: true, refused: false, intent: 'most_fours', scope };
     }
     return {
-      answer: `${facts.mostFours.name} has hit the most fours with ${facts.mostFours.fours}. Overall: ${facts.totalFours} fours and ${facts.totalSixes} sixes.`,
+      answer: `${facts.mostFours.name} has hit the most fours with ${plural(facts.mostFours.fours, 'four')}. Overall: ${plural(facts.totalFours, 'four')} and ${plural(facts.totalSixes, 'six', 'sixes')}.`,
       grounded: true,
       refused: false,
       intent: 'most_fours',
-      card: { title: 'Most Fours', bigStat: `${facts.mostFours.fours} fours`, subtitle: `${facts.mostFours.name} · Team total: ${facts.totalFours}` },
+      card: { title: 'Most Fours', bigStat: plural(facts.mostFours.fours, 'four'), subtitle: `${facts.mostFours.name} · Team total: ${facts.totalFours}` },
       followUps: ['Most sixes?', 'Top scorer?'],
       scope,
     };
@@ -626,7 +627,7 @@ export function buildDeterministicAnswer(
   // Partnership
   if (/\b(partnership|current stand)\b/i.test(q)) {
     return {
-      answer: `The current partnership is ${sb.partnership.runs} runs off ${sb.partnership.balls} legal balls between ${sb.striker?.name || 'N/A'} and ${sb.nonStriker?.name || 'N/A'}.`,
+      answer: `The current partnership is ${plural(sb.partnership.runs, 'run')} off ${plural(sb.partnership.balls, 'legal ball')} between ${sb.striker?.name || 'N/A'} and ${sb.nonStriker?.name || 'N/A'}.`,
       grounded: true,
       refused: false,
       intent: 'partnership',
@@ -669,7 +670,7 @@ export function buildDeterministicAnswer(
       };
     }
     return {
-      answer: `Target is ${sb.target}. ${sb.battingTeam} are ${sb.totalRuns}/${sb.totalWickets} (${sb.oversCompleted} ov) and need ${sb.runsNeeded ?? 0} runs in ${sb.ballsRemaining ?? 0} balls (RRR ${sb.requiredRunRate?.toFixed(2) ?? '0.00'}).`,
+      answer: `Target is ${sb.target}. ${sb.battingTeam} are ${sb.totalRuns}/${sb.totalWickets} (${sb.oversCompleted} ov) and need ${plural(sb.runsNeeded ?? 0, 'run')} in ${plural(sb.ballsRemaining ?? 0, 'ball')} (RRR ${sb.requiredRunRate?.toFixed(2) ?? '0.00'}).`,
       grounded: true,
       refused: false,
       intent: 'target',
@@ -701,7 +702,7 @@ export function buildDeterministicAnswer(
   // Extras
   if (/\b(extra|extras|wide|wides|no-ball|no ball)\b/i.test(q)) {
     return {
-      answer: `Extras in the current innings total ${sb.extras.total} (${sb.extras.wides} wides, ${sb.extras.noBalls} no-balls).`,
+      answer: `Extras in the current innings total ${sb.extras.total} (${plural(sb.extras.wides, 'wide')}, ${plural(sb.extras.noBalls, 'no-ball')}).`,
       grounded: true,
       refused: false,
       intent: 'extras',

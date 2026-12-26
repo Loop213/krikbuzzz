@@ -102,11 +102,81 @@ BASE_URL="https://your-app.onrender.com" npm run test:live
 | `AI_PROVIDER` | No | `gemini` (default) or `groq` |
 | `AI_API_KEY` | No | Optional API key; if empty, deterministic templates & fact answers run |
 | `AI_MODEL` | No | Optional model override (`gemini-2.0-flash` / `llama-3.1-8b-instant`) |
+| `AI_TIMEOUT_MS` | No | LLM request timeout in ms (default: `3000`, clamped `500..15000`) |
 | `PORT` | No | HTTP + WS server port (default: `3001`) |
 | `CORS_ORIGIN` | No | Comma-separated allowed origins (default: `*`) |
 | `SIMULATOR_INTERVAL_MS` | No | Ball interval in ms (default: `2500`, min `250`) |
 | `SIMULATOR_AUTO_START` | No | `true` / `false` (default: `true`) |
-| `REDIS_URL` | No | Optional hook for multi-instance Redis pub/sub scaling (G1) |
+| `SIMULATOR_LOG_PERF` | No | Structured JSON simulator perf logs (`true` / `false`) |
+| `PRISMA_TX_TIMEOUT_MS` | No | Interactive tx fallback timeout in ms (default: `60000`) |
+| `PRISMA_TX_MAX_WAIT_MS` | No | Tx pool wait timeout in ms (default: `10000`) |
+| `PRISMA_MAX_RETRIES` | No | Bounded transient DB retries (default: `3`) |
+| `REDIS_URL` | No | Config hook only — **not wired** to Redis pub/sub yet |
+| `VITE_API_URL` | No | Frontend API base URL for split deployments (leave empty for same-origin/Vercel proxy) |
+| `VITE_WS_URL` | No | Frontend WS origin for split deployments (e.g. `wss://krikbuzzz.onrender.com`) |
+
+---
+
+## Test Logins (Demo / Evaluation Only)
+
+These are throwaway demo accounts strictly for evaluating the live app (`https://krikbuzzz.vercel.app/` / `https://krikbuzzz.onrender.com`):
+
+| Role | Email | Password | Verified Live |
+| :--- | :--- | :--- | :---: |
+| **Fan (evaluation)** | `eval.fan@krikbuzz.live` | `EvalFanPass2026!` | Yes (`POST /api/auth/login` → `200`, `role: "fan"`) |
+| **Fan (seeded demo)** | `fan@krikbuzz.live` | `DemoFan123!` | Yes (`POST /api/auth/login` → `200`, `role: "fan"`) |
+| **Admin (`super_admin`)** | `admin@krikbuzz.live` | Set via `ADMIN_PASSWORD` env var *(not committed to this public repo for security)* | Yes (`POST /api/auth/login` → `200`, `role: "super_admin"`) |
+
+> **Local / fresh evaluation admin setup:** Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env`, then run `npm run db:seed`. The seed script creates or syncs the `super_admin` account idempotently. Public signup (`POST /api/auth/signup`) always creates role `fan`.
+
+---
+
+## Feature Status
+
+Status below reflects what is actually implemented and verified in code / on the live deployment as of `2026-12-26`:
+
+| Feature | Status | Notes |
+| :--- | :---: | :--- |
+| Auth & roles | **Working** | JWT + bcrypt, duplicate `409`, wrong password `401`, fan→admin `403`, public signup always `fan`. |
+| Live scoreboard | **Working** | Derived from stored balls; `totalWickets` matches dismissed batters (`dismissedSet` guard). |
+| Ball-by-ball feed | **Working** | Atomic `pg_cte` seq persistence, latest-first UI, client gap-fill via `/balls?since=`. |
+| WebSocket fan-out | **Working** | Native `ws`, pre-serialized JSON, 1 MB backpressure guard, 25s heartbeat, 50-client test `<1s`. Split Vercel deploys require `VITE_WS_URL=wss://krikbuzzz.onrender.com`. |
+| Reconnect replay | **Working** | Server buffers live balls during DB replay of `since=<seq>`, client deduplicates by `seq`. |
+| Predictions & locking | **Working** | `0-5`/`6-10`/`11+`, 1 per user/over (`409`), lock at over start (`422`), idempotent batched scoring (`10`/`3`/`0`). |
+| Leaderboard | **Working** | Real scored predictions only; live WS updates; `scripts/seed-demo-predictions.mjs` available to populate via real API calls. |
+| Fan chat | **Working** | Cycle-isolated chat, replies, `@mentions`, reactions + floating bursts, polls (1 vote upsert), slow mode, local block, report. |
+| Chat rate limit | **Working** | 5 messages / 10s per user → `429` with `Retry-After`. |
+| AI moderation | **Working** | LLM check + local blocklist fallback, abusive → `422` (not stored/broadcast), Hinglish fan banter verified safe. |
+| AI commentary | **Working** | Non-blocking async enhancement after broadcast; instant template fallback when `AI_API_KEY` is unset. |
+| Ask the Match | **Working** | Grounded stats computed in code, LLM only phrases, refusal path, English/Hinglish/Hindi, Answer Cards, history, feedback, `20/min` limit, fixed pluralisation. |
+| Voice Ask | **Working** | Web Speech API mic input + `speechSynthesis` read-aloud with unsupported-browser fallback. |
+| PWA offline scorecard | **Working** | Installable manifest + `sw.js` (`v6`) caching app shell & last scorecard with `localStorage` fallback. |
+| Push notifications | **Not implemented** | No Web Push / `Notification` permission flow or server push sender in this repo. |
+| AI innings summary | **Working** | Deterministic 3-highlight summary persisted and broadcast as `innings_summary` when an innings ends. |
+| Admin panel | **Working** | RBAC (`super_admin`/`admin`/`moderator`), analytics, announcements, maintenance, teams, matches, scenarios, moderation queue/reports, polls history, AI prompt editor, backups, audit logs. |
+| Match archive (Cricsheet) | **Working** | Read-only `/api/history/*` APIs, importer script (`scripts/import-cricsheet.mjs`), attribution & license preserved (`data/cricsheet/LICENSE.txt`). |
+| Redis scaling | **Not implemented** | `REDIS_URL` env hook is parsed in `server/src/config/env.ts`, not wired to any Redis client or pub/sub adapter. |
+
+---
+
+## AI Usage Log
+
+### Development-Time AI Assistance
+- **Coding assistant (Antigravity):** Used for iterative full-stack scaffolding, refactoring (`P2028` simulator fix, single-flight cache, WS backpressure, scorecard `dismissedSet` guard, cycle-isolated chat, floating reaction CSS animations), automated test authoring, debugging, and documentation drafting (`README.md`, `ARCHITECTURE.md`). All generated code was verified via `typecheck`, production builds, `vitest` test runs (11 files, 62 tests), and live endpoint checks.
+- *(Developer note: if you used additional external AI tools during ideation or UI design, add them here accurately.)*
+
+### Runtime AI Integration
+- **Provider:** Optional **Gemini** (default) or **Groq** configured via `AI_PROVIDER`, `AI_API_KEY`, and `AI_MODEL` (timeout bounded via `AI_TIMEOUT_MS`, rate-capped per minute in admin AI settings).
+- **Where used at runtime:**
+  1. **Ball commentary (`server/src/services/ai.ts`):** Runs asynchronously *after* the ball is committed and broadcast via WebSocket (`commentary_update`). Falls back immediately to deterministic template commentary (`server/src/services/commentary.ts`).
+  2. **Ask the Match (`server/src/services/ask.ts`):** Computes all facts strictly from stored `Ball` rows in code first, then optionally asks the LLM only to phrase the verified fact.
+  3. **Chat moderation (`server/src/services/moderation.ts`):** Runs local blocklist/spam rules first, then optional fast LLM moderation with timeout fallback to local rules.
+- **Zero-key guarantee:** When `AI_API_KEY` is unset or times out, the entire app runs deterministically with template commentary, fact-only answers, and local moderation — never blocking or crashing.
+- **Grounding & refusal:** Out-of-scope / unanswerable / future-prediction questions hit deterministic refusal checks before any LLM call and return `"I don't have that data for this match yet..."`. Numbers are always derived in TypeScript from stored database rows, never from LLM memory.
+
+---
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system diagram, complete Prisma data model, realtime flow, and engineering trade-offs.
 
 ---
 
@@ -205,7 +275,6 @@ All `/api/admin/*` endpoints require a valid Bearer JWT (`401` if missing, `403`
 - **PWA Offline Scorecard:** Installable web app manifest + service worker (`client/public/sw.js`) caching the app shell and last fetched scorecard (`GET /api/matches/demo/scoreboard`), backed by `localStorage`.
 - **Voice Ask the Match:** Web Speech API microphone button in `AskMatch.tsx` (shown automatically on supporting browsers).
 - **Innings Summary (G2):** Broadcasts grounded 3-highlight `innings_summary` banners whenever an innings ends.
-# krikbuzzz
 
 ---
 
